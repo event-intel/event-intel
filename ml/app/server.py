@@ -76,6 +76,30 @@ if FASTAPI_AVAILABLE:
             logger.error(f"ETL Sync failed: {e}")
             raise HTTPException(status_code=500, detail=str(e))
 
+    @app.post("/api/ml/etl/load_analytics")
+    def load_analytics_endpoint(analytics_dir: str = "data/analytics", delete_seeds: bool = True):
+        """Парсинг реальных отчетов из data/analytics и наполнение bank_analytics_reports."""
+        try:
+            res = etl_pipeline.load_analytics_from_directory(dir_path=analytics_dir, delete_seeds=delete_seeds)
+            return res
+        except Exception as e:
+            logger.error(f"Load analytics failed: {e}")
+            raise HTTPException(status_code=500, detail=str(e))
+
+    @app.post("/api/ml/etl/parse_txt")
+    def parse_txt_news_endpoint(path: str = "data/news"):
+        """Парсинг файлов новостей с расширением .txt из файла или директории."""
+        try:
+            if os.path.isfile(path):
+                doc = etl_pipeline.process_txt_news_file(path)
+                return {"status": "success", "processed": 1 if doc else 0, "document": doc}
+            else:
+                docs = etl_pipeline.process_txt_news_directory(path)
+                return {"status": "success", "processed": len(docs), "documents": docs}
+        except Exception as e:
+            logger.error(f"Parse txt news failed: {e}")
+            raise HTTPException(status_code=500, detail=str(e))
+
     @app.post("/api/ml/feed/personalized")
     def generate_feed(payload: FeedRequest):
         """Формирование персональной ленты инсайтов через Hybrid Search + Feature Ranking + Agent."""
@@ -174,6 +198,17 @@ else:
             if parsed.path == "/api/ml/etl/sync":
                 res = etl_pipeline.run_full_sync(include_synthetic=True)
                 self._send_json(200, res)
+            elif parsed.path == "/api/ml/etl/load_analytics":
+                res = etl_pipeline.load_analytics_from_directory("data/analytics", delete_seeds=True)
+                self._send_json(200, res)
+            elif parsed.path == "/api/ml/etl/parse_txt":
+                path = body.get("path", "data/analytics")
+                if os.path.isfile(path):
+                    doc = etl_pipeline.process_txt_news_file(path)
+                    self._send_json(200, {"status": "success", "processed": 1 if doc else 0, "document": doc})
+                else:
+                    docs = etl_pipeline.process_txt_news_directory(path)
+                    self._send_json(200, {"status": "success", "processed": len(docs), "documents": docs})
             elif parsed.path == "/api/ml/feed/personalized":
                 company_id = body.get("company_id", "U_67")
                 query = body.get("query")

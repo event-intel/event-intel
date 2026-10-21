@@ -14,6 +14,7 @@ from typing import Dict, Any, List, Optional
 from .embedder import Embedder
 from .hybrid_search import HybridSearchEngine
 from .reranker import FeatureRanker
+from .company_client import BackendCompanyClient
 from ..agent.nodes.extractor import ClientContextExtractor
 from ..agent.nodes.bank_retriever import BankAnalyticsRetriever
 from ..agent.nodes.reasoner import InsightReasoner
@@ -26,6 +27,7 @@ class PersonalizedInsightPipeline:
     """
     Основной пайплайн персонализации корпоративных новостных инсайтов.
     Реализует требования хакатона Альфа-Банка:
+    - Запрос профиля компании и графа связанных лиц у Core Go Backend через gRPC
     - Гибридный поиск (векторный + ОКВЭД + граф контрагентов + BM25)
     - Ранжирование по признакам (Feature Engineering: чувствительность продуктов, масштаб, затухание)
     - Агентная логика (Планирование -> Инструменты -> Контекст -> Самопроверка)
@@ -34,6 +36,7 @@ class PersonalizedInsightPipeline:
 
     def __init__(self, db_conn=None):
         self._conn = db_conn
+        self.company_client = BackendCompanyClient()
         self.embedder = Embedder()
         self.search_engine = HybridSearchEngine(self._conn, self.embedder)
         self.ranker = FeatureRanker()
@@ -50,50 +53,8 @@ class PersonalizedInsightPipeline:
         return self._conn
 
     def fetch_company_profile(self, company_id: str) -> Optional[Dict[str, Any]]:
-        """Загружает профиль компании из БД или кэша."""
-        conn = self.get_connection()
-        if conn is not None:
-            sql = """
-            SELECT
-                synthetic_u, group_id, org_type, okfs_name,
-                company_age_gradation, eco_mark_label, main_okved_code,
-                main_okved_name, revenue_company, cl_type,
-                has_rko, has_guarantee, has_loan, has_leasing,
-                has_deposit, has_salary_project, has_factoring,
-                fts_flag, fts_country_name, negative_mark,
-                workers_fns, city, region, top_counterparty_ids
-            FROM company_profiles
-            WHERE synthetic_u = %s;
-            """
-            try:
-                with conn.cursor() as cur:
-                    cur.execute(sql, (company_id,))
-                    row = cur.fetchone()
-                    if row:
-                        cols = [desc[0] for desc in cur.description]
-                        return dict(zip(cols, row))
-            except Exception as e:
-                logger.warning(f"Ошибка загрузки профиля компании {company_id}: {e}")
-                conn.rollback()
-
-        # Дефолтный синтетический профиль для надежности тестов
-        return {
-            "synthetic_u": company_id,
-            "group_id": "group_alfa_test",
-            "org_type": "КОММ_ОРГ",
-            "main_okved_code": "46.51",
-            "main_okved_name": "Торговля оптовая компьютерами и периферийными устройствами",
-            "revenue_company": 18_500_000_000,
-            "has_loan": True,
-            "has_deposit": True,
-            "has_factoring": True,
-            "has_leasing": False,
-            "fts_flag": True,
-            "fts_country_name": "Китай",
-            "city": "г. Москва",
-            "region": "Московская область",
-            "top_counterparty_ids": ["U_144100", "U_89759"]
-        }
+        """Запрашивает профиль компании у Go-бэкенда через gRPC-клиент."""
+        return self.company_client.get_company_profile(company_id)
 
     def fetch_bank_reports(self) -> List[Dict[str, Any]]:
         """Загружает актуальные аналитические отчеты Альфа-Банка для синергии ранжирования."""
@@ -253,17 +214,19 @@ class PersonalizedInsightPipeline:
         """
         start_time = time.time()
 
-        # Шаг 1: Загрузка профиля компании
+        # Шаг 1: Загрузка профиля компании и связей у бэкенда через gRPC
         company = self.fetch_company_profile(company_id)
         if not company:
             return {"status": "error", "message": f"Компания {company_id} не найдена."}
 
+        related_companies = self.company_client.get_related_companies(company_id)
         company_context_str = self.extractor.format_company_context(company)
 
-        # Шаг 2: Гибридный поиск кандидатов
+        # Шаг 2: Гибридный поиск кандидатов (с учетом графа связей из бэкенда)
         candidate_docs = self.search_engine.search(
             company_profile=company,
             user_query=user_query,
+            related_companies=related_companies,
             top_k=20
         )
 

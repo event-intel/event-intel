@@ -116,16 +116,17 @@ class ETLPipeline:
         # Если это аналитика банка, также пополняем специализированную таблицу экспертизы
         report_id = None
         if source_type in ("bank_analytics", "macro_report"):
-            parsed_mag = self.magazine_parser.parse_magazine_article(title, cleaned_text, source_url)
+            parsed_mag = self.magazine_parser.parse_analytics_text(title, cleaned_text, source_url)
             report_id = upsert_bank_analytics_report(
                 conn=conn,
                 report_title=title,
                 release_date=datetime.now(timezone.utc).strftime("%Y-%m-%d"),
                 topic=parsed_mag["topic"],
+                analytics_type=parsed_mag.get("analytics_type", "MACRO_MONETARY"),
                 macro_indicators=parsed_mag["macro_indicators"],
                 bank_official_stance=parsed_mag["bank_official_stance"],
                 recommended_banking_products=parsed_mag["recommended_banking_products"],
-                full_text=cleaned_text,
+                key_findings=parsed_mag.get("key_findings", summary),
                 document_id=saved_id,
                 embedding=doc_embedding
             )
@@ -139,6 +140,91 @@ class ETLPipeline:
             "chunks_count": len(chunks),
             "bank_report_id": report_id,
             "tokens_consumed": tokens_used
+        }
+
+    def process_txt_news_file(self, file_path: str) -> Optional[Dict[str, Any]]:
+        """Парсит и сохраняет отдельный новостной файл с расширением .txt."""
+        doc = self.fetcher.fetch_from_txt_file(file_path)
+        if not doc:
+            return None
+        return self.process_and_store_document(
+            document_id=doc["document_id"],
+            title=doc["title"],
+            raw_text=doc["raw_text"],
+            source_url=doc["source_url"],
+            source_type=doc.get("source_type", "news"),
+            source_name=doc.get("source_name")
+        )
+
+    def process_txt_news_directory(self, dir_path: str) -> List[Dict[str, Any]]:
+        """Парсит все файлы новостей с расширением .txt из указанного каталога."""
+        docs = self.fetcher.fetch_from_txt_directory(dir_path)
+        results = []
+        for doc in docs:
+            res = self.process_and_store_document(
+                document_id=doc["document_id"],
+                title=doc["title"],
+                raw_text=doc["raw_text"],
+                source_url=doc["source_url"],
+                source_type=doc.get("source_type", "news"),
+                source_name=doc.get("source_name")
+            )
+            results.append(res)
+        return results
+
+    def load_analytics_from_directory(self, dir_path: str = "data/analytics", delete_seeds: bool = True) -> Dict[str, Any]:
+        """
+        Удаляет статические seed-новости и наполняет bank_analytics_reports реальными отчетами из data/analytics.
+        """
+        import os
+        conn = self.get_connection()
+
+        # 1. Удаление старых seed-записей
+        if delete_seeds and conn is not None:
+            try:
+                with conn.cursor() as cur:
+                    cur.execute("DELETE FROM bank_analytics_reports WHERE id::text LIKE 'a0000001-%';")
+                conn.commit()
+                logger.info("Старые статические seed-новости удалены из bank_analytics_reports.")
+            except Exception as e:
+                logger.warning(f"Ошибка при очистке старых seed-записей: {e}")
+                conn.rollback()
+
+        if not os.path.exists(dir_path):
+            dir_path = os.path.join("..", dir_path)
+
+        parsed_reports = []
+        if os.path.exists(dir_path):
+            for file in sorted(os.listdir(dir_path)):
+                if file.endswith(".txt") and not file.startswith("."):
+                    file_path = os.path.join(dir_path, file)
+                    report = self.magazine_parser.parse_analytics_file(file_path)
+                    if report:
+                        # Векторизация и сохранение в БД
+                        emb_text = f"{report['title']}. {report['key_findings']}. {report['bank_official_stance']}"
+                        embedding = generate_embedding(emb_text)
+                        
+                        report_id = upsert_bank_analytics_report(
+                            conn=conn,
+                            report_title=report["title"],
+                            release_date=report["release_date"],
+                            topic=report["topic"],
+                            analytics_type=report["analytics_type"],
+                            macro_indicators=report["macro_indicators"],
+                            bank_official_stance=report["bank_official_stance"],
+                            recommended_banking_products=report["recommended_banking_products"],
+                            key_findings=report["key_findings"],
+                            sector_outlook=report.get("sector_outlook"),
+                            embedding=embedding
+                        )
+                        report["id"] = report_id
+                        parsed_reports.append(report)
+
+        return {
+            "status": "success",
+            "seed_news_deleted": delete_seeds,
+            "parsed_reports_count": len(parsed_reports),
+            "reports": parsed_reports
         }
 
     def run_full_sync(self, include_synthetic: bool = True) -> Dict[str, Any]:
@@ -158,10 +244,10 @@ class ETLPipeline:
             )
             results.append(res)
 
-        # 2. Загрузка синтетических отраслевых новостей (для гарантированного прохождения сценария)
-        if include_synthetic or not results:
-            synth_news = self.fetcher.generate_synthetic_business_news()
-            for doc in synth_news:
+        # 2. Загрузка реальных новостей из каталога .txt
+        if not results:
+            real_news = self.fetcher.fetch_from_txt_directory("data/analytics")
+            for doc in real_news:
                 res = self.process_and_store_document(
                     document_id=doc["document_id"],
                     title=doc["title"],

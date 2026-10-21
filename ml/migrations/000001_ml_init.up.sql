@@ -124,17 +124,20 @@ CREATE INDEX IF NOT EXISTS idx_chunks_document_id ON document_chunks(document_id
 CREATE INDEX IF NOT EXISTS idx_chunks_tsv ON document_chunks USING gin(tsv_chunk);
 
 -- 7. Bank Analytics Reports (Alfa-Bank Macroeconomic Research Knowledge Base)
+-- Note: Redundant massive raw_text was removed in favor of high-density key_findings,
+-- structured macro_indicators, and granular document_chunks for token/storage efficiency.
 CREATE TABLE IF NOT EXISTS bank_analytics_reports (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     document_id TEXT REFERENCES raw_documents(document_id) ON DELETE SET NULL,
     report_title TEXT NOT NULL,
     release_date DATE NOT NULL,
-    topic VARCHAR(128) NOT NULL, -- 'inflation', 'key_rate', 'commodities', 'labor_market', 'gdp', 'bonds'
+    topic VARCHAR(128) NOT NULL, -- 'key_rate', 'inflation', 'commodities', 'bonds', 'labor', 'consumption'
+    analytics_type VARCHAR(64) DEFAULT 'MACRO_MONETARY', -- 'MACRO_KEY_RATE', 'FIXED_INCOME_DEBT', 'COMMODITIES_METALS', 'LABOR_CONSUMPTION', 'STRATEGY_TACTICAL'
     macro_indicators JSONB DEFAULT '{}'::jsonb, -- {"key_rate": 14.0, "cpi_yoy": 8.5, "gdp_revised": 0.1}
     sector_outlook JSONB DEFAULT '{}'::jsonb, -- {"46": "neutral", "24": "negative", "01": "positive"}
-    bank_official_stance TEXT NOT NULL,
+    key_findings TEXT NOT NULL, -- Concise analytical conclusions and market drivers
+    bank_official_stance TEXT NOT NULL, -- Official Alfa-Bank expert outlook and guidance
     recommended_banking_products TEXT[] DEFAULT '{}',
-    full_text TEXT NOT NULL,
     embedding vector(1536),
     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );

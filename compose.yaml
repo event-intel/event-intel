@@ -28,6 +28,8 @@ services:
       EMBEDDING_MODEL: "text-embedding-3-small"
       LLM_API_KEY: "${LLM_API_KEY:-}"
       LLM_BASE_URL: "${LLM_BASE_URL:-}"
+      BACKEND_GRPC_ADDR: "backend:50051"
+      BACKEND_REST_URL: "http://backend:8080"
     ports:
       - "8000:8000"
     depends_on:
@@ -47,6 +49,7 @@ services:
       ML_SERVICE_URL: "http://ml:8000"
     ports:
       - "8080:8080"
+      - "50051:50051"
     depends_on:
       postgres:
         condition: service_healthy

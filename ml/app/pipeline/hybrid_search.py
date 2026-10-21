@@ -34,19 +34,27 @@ class HybridSearchEngine:
         self,
         company_profile: Dict[str, Any],
         user_query: Optional[str] = None,
+        related_companies: Optional[Dict[str, Any]] = None,
         top_k: int = 25
     ) -> List[Dict[str, Any]]:
         """
         Выполняет многоканальный гибридный поиск документов для заданной компании.
+        Принимает профиль компании и граф связанных компаний, полученный от Go-бэкенда через gRPC.
         """
         if not self._conn:
-            return self._search_in_memory(company_profile, user_query, top_k)
+            return self._search_in_memory(company_profile, user_query, related_companies, top_k)
 
         synthetic_u = company_profile.get("synthetic_u", "")
         group_id = company_profile.get("group_id", "")
         main_okved = company_profile.get("main_okved_code", "")
         okved_prefix = main_okved.split(".")[0] if main_okved else ""
-        top_counterparties = company_profile.get("top_counterparty_ids", [])
+        
+        # Интеграция связей из бэкенда (gRPC)
+        related_ids = []
+        if related_companies:
+            related_ids = related_companies.get("all_related_ids", [])
+        if not related_ids:
+            related_ids = company_profile.get("top_counterparty_ids", [])
 
         # Формируем семантический контекст компании или поисковый запрос пользователя
         query_text = user_query if user_query else (
@@ -166,7 +174,7 @@ class HybridSearchEngine:
         LIMIT %s;
         """
 
-        counterparties_list = top_counterparties if top_counterparties else ["__none__"]
+        counterparties_list = related_ids if related_ids else ["__none__"]
 
         try:
             with self._conn.cursor() as cur:
@@ -189,22 +197,51 @@ class HybridSearchEngine:
             # Откат транзакции при ошибке
             if self._conn:
                 self._conn.rollback()
-            return self._search_in_memory(company_profile, user_query, top_k)
+            return self._search_in_memory(company_profile, user_query, related_companies, top_k)
 
     def _search_in_memory(
         self,
         company_profile: Dict[str, Any],
         user_query: Optional[str] = None,
+        related_companies: Optional[Dict[str, Any]] = None,
         top_k: int = 25
     ) -> List[Dict[str, Any]]:
         """Автономный гибридный поиск в памяти для тестирования без активного подключения к БД."""
         from ..etl.fetcher import NewsFetcher
-        news = NewsFetcher.generate_synthetic_business_news()
+        fetcher = NewsFetcher()
+        news = fetcher.fetch_from_txt_directory("data/analytics")
+        if not news:
+            news = [
+                {
+                    "document_id": "doc_fallback_01",
+                    "title": "Совет директоров Банка России сохранил ключевую ставку на уровне 14,0%",
+                    "raw_text": "Совет директоров Банка России 11 сентября 2026 года принял решение сохранить ключевую ставку на уровне 14,00% годовых. Проинфляционные риски остаются существенными.",
+                    "summary": "ЦБ РФ оставил ставку 14,0%, указав на жесткие денежно-кредитные условия.",
+                    "source_name": "Банк России",
+                    "category": "Макроэкономика",
+                    "published_at": "2026-09-11T13:30:00Z"
+                },
+                {
+                    "document_id": "doc_fallback_02",
+                    "title": "Рынок труда и промышленность демонстрируют рост издержек на заработную плату",
+                    "raw_text": "Дефицит кадров в строительстве, машиностроении и металлургии вынуждает компании повышать оклады и внедрять автоматизацию.",
+                    "summary": "Рост заработных плат стимулирует спрос на автоматизацию и лизинг техники.",
+                    "source_name": "Росстат",
+                    "category": "Промышленность",
+                    "published_at": "2026-09-07T10:00:00Z"
+                }
+            ]
 
         company_okved = company_profile.get("main_okved_code", "")
         company_prefix = company_okved.split(".")[0] if company_okved else ""
         query_text = user_query or company_profile.get("main_okved_name", "")
         q_vec = self.embedder.embed_text(query_text)
+        
+        related_ids = set()
+        if related_companies:
+            related_ids = set(related_companies.get("all_related_ids", []))
+        if not related_ids:
+            related_ids = set(company_profile.get("top_counterparty_ids", []))
 
         results = []
         for doc in news:

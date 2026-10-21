@@ -32,6 +32,8 @@ func main() {
 	}
 
 	seedCompanies(pool, dataDir+"/df_Uid_data_hack.csv")
+	seedPersonLinks(pool, dataDir+"/df_Fid_Uid_link_hack.csv")
+	seedTransactions(pool, dataDir+"/df_Uid_payment_hack.csv")
 	log.Println("Seeding completed successfully.")
 }
 
@@ -46,11 +48,9 @@ func seedCompanies(pool *pgxpool.Pool, filePath string) {
 	reader := csv.NewReader(file)
 	reader.Comma = ';'
 
-	header, err := reader.Read()
-	if err != nil {
+	if _, err := reader.Read(); err != nil {
 		log.Fatalf("failed to read CSV header: %v", err)
 	}
-	_ = header
 
 	count := 0
 	ctx := context.Background()
@@ -100,7 +100,7 @@ func seedCompanies(pool *pgxpool.Pool, filePath string) {
 		}
 
 		query := `
-		INSERT INTO company_profiles (
+		INSERT INTO companies (
 			synthetic_u, group_id, org_type, okfs_name,
 			company_age_gradation, eco_mark_label, main_okved_code,
 			main_okved_name, revenue_company, has_loan, has_deposit,
@@ -118,12 +118,97 @@ func seedCompanies(pool *pgxpool.Pool, filePath string) {
 			hasFactoring, ftsFlag, ftsCountry, city, region,
 		)
 		if err != nil {
-			// table might not exist yet if migrations haven't run
 			log.Printf("Note: insert skipped (ensure migrations are up): %v", err)
 			break
 		}
 		count++
 	}
 
-	log.Printf("Successfully processed %d company rows into company_profiles.", count)
+	log.Printf("Successfully processed %d company rows into companies table.", count)
+}
+
+func seedPersonLinks(pool *pgxpool.Pool, filePath string) {
+	file, err := os.Open(filePath)
+	if err != nil {
+		log.Printf("Warning: could not open %s: %v", filePath, err)
+		return
+	}
+	defer file.Close()
+
+	reader := csv.NewReader(file)
+	reader.Comma = ';'
+	if _, err := reader.Read(); err != nil {
+		return
+	}
+
+	count := 0
+	ctx := context.Background()
+
+	for {
+		record, err := reader.Read()
+		if err == io.EOF || count >= 2000 {
+			break
+		}
+		if err != nil || len(record) < 4 {
+			continue
+		}
+
+		fID := record[0]
+		city := record[1]
+		rc := record[2]
+		uID := record[3]
+
+		query := `
+		INSERT INTO company_person_links (synthetic_f, synthetic_u, city_name, rc_name)
+		VALUES ($1, $2, $3, $4)
+		ON CONFLICT (synthetic_f, synthetic_u) DO NOTHING;
+		`
+		if _, err := pool.Exec(ctx, query, fID, uID, city, rc); err == nil {
+			count++
+		}
+	}
+	log.Printf("Successfully processed %d company-person links.", count)
+}
+
+func seedTransactions(pool *pgxpool.Pool, filePath string) {
+	file, err := os.Open(filePath)
+	if err != nil {
+		log.Printf("Warning: could not open %s: %v", filePath, err)
+		return
+	}
+	defer file.Close()
+
+	reader := csv.NewReader(file)
+	reader.Comma = ';'
+	if _, err := reader.Read(); err != nil {
+		return
+	}
+
+	count := 0
+	ctx := context.Background()
+
+	for {
+		record, err := reader.Read()
+		if err == io.EOF || count >= 3000 {
+			break
+		}
+		if err != nil || len(record) < 4 {
+			continue
+		}
+
+		beneficiary := record[0]
+		payer := record[1]
+		payAmt, _ := strconv.ParseFloat(record[2], 64)
+		payCnt, _ := strconv.Atoi(record[3])
+
+		query := `
+		INSERT INTO b2b_transactions (payer_id, beneficiary_id, pay_amt, pay_cnt)
+		VALUES ($1, $2, $3, $4)
+		ON CONFLICT (payer_id, beneficiary_id) DO NOTHING;
+		`
+		if _, err := pool.Exec(ctx, query, payer, beneficiary, payAmt, payCnt); err == nil {
+			count++
+		}
+	}
+	log.Printf("Successfully processed %d B2B transactions.", count)
 }

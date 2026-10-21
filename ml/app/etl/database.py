@@ -153,23 +153,24 @@ def upsert_bank_analytics_report(
     macro_indicators: Dict[str, Any],
     bank_official_stance: str,
     recommended_banking_products: List[str],
-    full_text: str,
+    key_findings: str,
+    analytics_type: str = "MACRO_MONETARY",
     document_id: Optional[str] = None,
     sector_outlook: Optional[Dict[str, Any]] = None,
     embedding: Optional[List[float]] = None
 ) -> str:
-    """Сохраняет аналитический отчет или журнал Центра исследований Альфа-Банка."""
+    """Сохраняет структурированный аналитический отчет Центра исследований Альфа-Банка без избыточного raw_text."""
     if conn is None:
         return "mock_bank_report_id"
 
     with conn.cursor() as cur:
         query = """
         INSERT INTO bank_analytics_reports (
-            document_id, report_title, release_date, topic,
-            macro_indicators, sector_outlook, bank_official_stance,
-            recommended_banking_products, full_text, embedding
+            document_id, report_title, release_date, topic, analytics_type,
+            macro_indicators, sector_outlook, key_findings, bank_official_stance,
+            recommended_banking_products, embedding
         )
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
         RETURNING id;
         """
         cur.execute(query, (
@@ -177,11 +178,12 @@ def upsert_bank_analytics_report(
             report_title,
             release_date,
             topic,
+            analytics_type,
             json.dumps(macro_indicators, ensure_ascii=False),
             json.dumps(sector_outlook or {}, ensure_ascii=False),
+            key_findings,
             bank_official_stance,
             recommended_banking_products,
-            full_text,
             _format_vector(embedding)
         ))
         report_id = cur.fetchone()[0]
