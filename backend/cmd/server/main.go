@@ -11,7 +11,11 @@ import (
 	"time"
 
 	"github.com/event-intel/event-intel/backend/internal/auth"
+	"github.com/event-intel/event-intel/backend/internal/chat"
+	"github.com/event-intel/event-intel/backend/internal/companies"
 	"github.com/event-intel/event-intel/backend/internal/config"
+	"github.com/event-intel/event-intel/backend/internal/feed"
+	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -29,12 +33,29 @@ func main() {
 		log.Fatal("ping database: ", err)
 	}
 
-	service, err := auth.NewService(auth.NewPostgresRepository(pool))
+	authService, err := auth.NewService(auth.NewPostgresRepository(pool))
 	if err != nil {
 		log.Fatal(err)
 	}
+	authHandler := auth.NewHandler(authService, cfg.CookieSecure)
+	access := companies.NewPostgresAccessChecker(pool)
+	feedService := feed.NewService(feed.NewPostgresRepository(pool), access)
+	feedHandler := feed.NewHandler(feedService)
+	var answerGenerator chat.AnswerGenerator
+	switch cfg.AnswerGenerator {
+	case "stub":
+		answerGenerator = chat.StubAnswerGenerator{}
+	}
+	chatService := chat.NewService(chat.NewPostgresRepository(pool), feedService, access, answerGenerator)
+	chatHandler := chat.NewHandler(chatService)
+	router := authHandler.Routes()
+	router.Group(func(r chi.Router) {
+		r.Use(authHandler.Authenticate)
+		feedHandler.RegisterRoutes(r)
+		chatHandler.RegisterRoutes(r)
+	})
 	server := &http.Server{
-		Addr: cfg.HTTPAddr, Handler: auth.NewHandler(service, cfg.CookieSecure).Routes(),
+		Addr: cfg.HTTPAddr, Handler: router,
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 	go func() {

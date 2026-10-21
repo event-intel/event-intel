@@ -7,9 +7,10 @@ import (
 )
 
 type Config struct {
-	DatabaseURL  string
-	HTTPAddr     string
-	CookieSecure bool
+	DatabaseURL     string
+	HTTPAddr        string
+	CookieSecure    bool
+	AnswerGenerator string
 }
 
 func Load() (Config, error) {
@@ -36,5 +37,15 @@ func Load() (Config, error) {
 	if addr == "" {
 		addr = ":8080"
 	}
-	return Config{DatabaseURL: databaseURL, HTTPAddr: addr, CookieSecure: cookieSecure}, nil
+	answerGenerator := os.Getenv("ANSWER_GENERATOR")
+	if answerGenerator == "" {
+		answerGenerator = "stub"
+	}
+	if answerGenerator != "stub" {
+		return Config{}, fmt.Errorf("ANSWER_GENERATOR must be stub")
+	}
+	return Config{
+		DatabaseURL: databaseURL, HTTPAddr: addr, CookieSecure: cookieSecure,
+		AnswerGenerator: answerGenerator,
+	}, nil
 }

@@ -2,18 +2,16 @@ package auth
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"time"
 
+	"github.com/event-intel/event-intel/backend/internal/httpapi"
 	"github.com/go-chi/chi/v5"
 )
 
 const (
 	sessionCookie = "session"
-	maxJSONBody   = 8 << 10
 )
 
 type contextKey struct{}
@@ -38,7 +36,7 @@ func (h *Handler) Routes() chi.Router {
 	r.Post("/api/v1/auth/register", h.register)
 	r.Post("/api/v1/auth/login", h.login)
 	r.Group(func(r chi.Router) {
-		r.Use(h.authenticate)
+		r.Use(h.Authenticate)
 		r.Post("/api/v1/auth/logout", h.logout)
 		r.Get("/api/v1/users/me", h.me)
 	})
@@ -50,7 +48,7 @@ func (h *Handler) register(w http.ResponseWriter, r *http.Request) {
 		Email    string `json:"email"`
 		Password string `json:"password"`
 	}
-	if !decodeJSON(w, r, &input) {
+	if !httpapi.DecodeJSON(w, r, &input) {
 		writeError(w, http.StatusBadRequest, "invalid_json", "Request body must be valid JSON")
 		return
 	}
@@ -72,7 +70,7 @@ func (h *Handler) login(w http.ResponseWriter, r *http.Request) {
 		Email    string `json:"email"`
 		Password string `json:"password"`
 	}
-	if !decodeJSON(w, r, &input) {
+	if !httpapi.DecodeJSON(w, r, &input) {
 		writeError(w, http.StatusBadRequest, "invalid_json", "Request body must be valid JSON")
 		return
 	}
@@ -92,7 +90,7 @@ func (h *Handler) login(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, user)
 }
 
-func (h *Handler) authenticate(next http.Handler) http.Handler {
+func (h *Handler) Authenticate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		cookie, err := r.Cookie(sessionCookie)
 		if err != nil {
@@ -119,7 +117,8 @@ type authenticated struct {
 }
 
 func (h *Handler) me(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, r.Context().Value(contextKey{}).(authenticated).user)
+	user, _ := UserFromContext(r.Context())
+	writeJSON(w, http.StatusOK, user)
 }
 
 func (h *Handler) logout(w http.ResponseWriter, r *http.Request) {
@@ -135,25 +134,15 @@ func (h *Handler) logout(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
-	r.Body = http.MaxBytesReader(w, r.Body, maxJSONBody)
-	decoder := json.NewDecoder(r.Body)
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(dst); err != nil {
-		return false
-	}
-	var extra any
-	return errors.Is(decoder.Decode(&extra), io.EOF)
+func UserFromContext(ctx context.Context) (User, bool) {
+	authenticated, ok := ctx.Value(contextKey{}).(authenticated)
+	return authenticated.user, ok
 }
 
 func writeJSON(w http.ResponseWriter, status int, value any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(value)
+	httpapi.WriteJSON(w, status, value)
 }
 
 func writeError(w http.ResponseWriter, status int, code, message string) {
-	writeJSON(w, status, map[string]any{
-		"error": map[string]string{"code": code, "message": message},
-	})
+	httpapi.WriteError(w, status, code, message)
 }
