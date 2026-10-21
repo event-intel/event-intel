@@ -59,6 +59,20 @@ Article — публикация; Event — событие, объединяющ
 
 Код разделён на пакеты по областям ответственности: пользователи, источники новостей, публикации, события и лента.
 
+## Локальный запуск API
+
+Скопируйте `.env.example` в `.env`, запустите PostgreSQL и загрузите переменные окружения. При установленном CLI `golang-migrate` миграции запускаются отдельно, до старта API:
+
+```sh
+cp .env.example .env
+set -a; . ./.env; set +a
+migrate -path backend/migrations -database "$DATABASE_URL" up
+cd backend
+go run ./cmd/server
+```
+
+Для локального HTTP оставьте `COOKIE_SECURE=false`. В production используйте HTTPS и `APP_ENV=production` (или явно задайте `COOKIE_SECURE=true`). API слушает `HTTP_ADDR` (по умолчанию `:8080`).
+
 ## Модель данных
 ## UML-схемы
 ## API-контракты
