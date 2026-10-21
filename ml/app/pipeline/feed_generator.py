@@ -11,14 +11,14 @@ import uuid
 import logging
 from typing import Dict, Any, List, Optional
 
-from .embedder import Embedder
-from .hybrid_search import HybridSearchEngine
-from .reranker import FeatureRanker
-from .company_client import BackendCompanyClient
-from ..agent.nodes.extractor import ClientContextExtractor
-from ..agent.nodes.bank_retriever import BankAnalyticsRetriever
-from ..agent.nodes.reasoner import InsightReasoner
-from ..etl.database import get_db_connection
+from ..clients.company_client import BackendCompanyClient
+from ..ai.embedder import Embedder
+from ..ai.reasoner import InsightReasoner
+from ..search.hybrid_search import HybridSearchEngine
+from ..search.reranker import FeatureRanker
+from ..search.bank_retriever import BankAnalyticsRetriever
+from .context import ClientContextExtractor
+from ..db.connection import get_db_connection, get_all_in_memory_documents, load_sql
 
 logger = logging.getLogger("pipeline.agent_generator")
 
@@ -60,12 +60,7 @@ class PersonalizedInsightPipeline:
         """Загружает актуальные аналитические отчеты Альфа-Банка для синергии ранжирования."""
         conn = self.get_connection()
         if conn is not None:
-            sql = """
-            SELECT id, report_title, topic, macro_indicators, bank_official_stance, recommended_banking_products
-            FROM bank_analytics_reports
-            ORDER BY release_date DESC
-            LIMIT 10;
-            """
+            sql = load_sql("fetch_bank_reports.sql")
             try:
                 with conn.cursor() as cur:
                     cur.execute(sql)
@@ -74,25 +69,19 @@ class PersonalizedInsightPipeline:
             except Exception:
                 conn.rollback()
 
-        # Базовые аналитические материалы Альфа-Банка (из Приложения 2 кейса)
+        # Если база недоступна, берем из in-memory документов documents
         return [
             {
-                "id": "a0000001-0000-0000-0000-000000000001",
-                "report_title": "Ключевая ставка ЦБ РФ: ставка без изменения на 14,0%, риторика стала жестче",
-                "topic": "key_rate",
-                "macro_indicators": {"key_rate": 14.0},
-                "bank_official_stance": "Для бизнеса сохранение ключевой ставки на уровне 14% — сигнал о том, что период быстрого удешевления кредитов приостановлен. Альфа-Банк рекомендует переходить на факторинг и хеджирование процентных рисков.",
-                "recommended_banking_products": ["FACTORING", "INTEREST_RATE_HEDGE", "DEPOSIT_WITH_FLOATING_RATE"]
-            },
-            {
-                "id": "a0000001-0000-0000-0000-000000000002",
-                "report_title": "Инфляция 25–31 августа: основные выводы",
-                "topic": "inflation",
-                "macro_indicators": {"inflation_yoy": 8.35},
-                "bank_official_stance": "Инфляционное давление сохраняется из-за издержек на логистику и заработные платы.",
-                "recommended_banking_products": ["WORKING_CAPITAL_CREDIT", "RKO_CASH_MANAGEMENT"]
+                "id": doc.get("id"),
+                "report_title": doc.get("title"),
+                "topic": doc.get("analytics_type"),
+                "macro_indicators": doc.get("macro_indicators", {}),
+                "bank_official_stance": doc.get("bank_official_stance"),
+                "recommended_banking_products": doc.get("recommended_banking_products", [])
             }
-        ]
+            for doc in get_all_in_memory_documents()
+            if doc.get("source_type") == "bank_analytics"
+        ][:10]
 
     def record_trace(
         self,
@@ -114,15 +103,7 @@ class PersonalizedInsightPipeline:
         if conn is None:
             return trace_id
 
-        sql = """
-        INSERT INTO agent_execution_traces (
-            trace_id, insight_id, company_id, user_query, step_number,
-            agent_role, model_name, input_state, output_state,
-            cited_document_ids, tokens_consumed, execution_time_ms
-        )
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-        RETURNING trace_id;
-        """
+        sql = load_sql("insert_agent_trace.sql")
         try:
             with conn.cursor() as cur:
                 cur.execute(sql, (
@@ -161,16 +142,7 @@ class PersonalizedInsightPipeline:
         insight_id = str(uuid.uuid4())
         if conn is None:
             return insight_id
-        sql = """
-        INSERT INTO personalized_insights (
-            id, company_id, document_id, title, event_facts, relevance_reason,
-            potential_risks, potential_opportunities, alfa_bank_position,
-            recommended_actions, bank_product_offers, sources_grounding,
-            relevance_score, ranking_features, model_used, agent_trace_id
-        )
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-        RETURNING id;
-        """
+        sql = load_sql("insert_personalized_insight.sql")
         try:
             with conn.cursor() as cur:
                 cur.execute(sql, (

@@ -78,48 +78,43 @@ erDiagram
     %% 2. ML KNOWLEDGE & VECTOR DATABASE (PostgreSQL / Python)
     %% ========================================================
 
-    RAW_DOCUMENTS {
-        string document_id PK "ID документа / события"
-        string source_type "NEWS / ALFA_ANALYTICS"
-        string title "Заголовок новости или отчета"
-        string source_url "Ссылка на первоисточник"
+    DOCUMENTS {
+        string id PK "ID документа / хеш"
+        string source_type "bank_analytics / news / regulatory / research"
+        string source_name "Название источника / Альфа-Банк"
+        string file_type "txt / pdf / html"
+        string title "Канонический заголовок"
+        text summary "Концентрированная выжимка / ключевые выводы"
+        string category "Отраслевая принадлежность"
+        string analytics_type "Тип макро-события"
+        string[] okved_codes "Коды ОКВЭД 2"
+        jsonb entities "Компании, страны ВЭД, валюты"
+        jsonb macro_indicators "Числовые показатели"
+        text bank_official_stance "Позиция Альфа-Банка"
+        string[] recommended_banking_products "Продукты банка"
+        vector embedding "HNSW вектор семантического ядра"
+        tsvector tsv_content "FTS морфологический индекс"
         timestamp published_at "Дата публикации"
-        text raw_text "Полный исходный текст"
-    }
-
-    DOCUMENT_CHUNKS {
-        bigserial id PK "ID текстового чанка"
-        string document_id FK "Ссылка на документ"
-        int chunk_index "Порядковый номер фрагмента"
-        text chunk_text "Содержимое текстового чанка"
-        vector embedding "Векторное представление"
-        jsonb named_entities "Извлеченные сущности"
-        jsonb metadata "Теги"
     }
 
     AGENT_EXECUTION_TRACES {
         uuid trace_id PK "ID сессии трассировки"
-        uuid insight_id "Логическая ссылка на Core Insight"
-        string company_id "Логическая ссылка на компанию"
-        int step_number "Номер агентного шага"
+        uuid insight_id "Ссылка на Insight"
+        string company_id "Ссылка на компанию"
+        int step_number "Номер шага агента"
         string agent_role "Роль агента"
         string model_name "Разрешенная LLM"
         jsonb input_state "Входной контекст шага"
         jsonb output_state "Результат шага"
-        bigint[] cited_chunk_ids "Ссылки на чанки"
+        string[] cited_document_ids "Ссылки на документы"
         int tokens_consumed "Израсходованные токены"
         timestamp created_at "Время шага"
     }
 
-    %% Связи внутри ML DB
-    RAW_DOCUMENTS ||--o{ DOCUMENT_CHUNKS : "разбит_на_фрагменты"
-    DOCUMENT_CHUNKS ||--o{ AGENT_EXECUTION_TRACES : "цитируется_в_трассировке"
-
     %% ========================================================
     %% МЕЖСЕРВИСНЫЕ ЛОГИЧЕСКИЕ СВЯЗИ
     %% ========================================================
-    PERSONALIZED_INSIGHTS }o..o{ RAW_DOCUMENTS : "анализирует"
-    AGENT_EXECUTION_TRACES }o..o{ PERSONALIZED_INSIGHTS : "трассирует"
+    DOCUMENTS ||--o{ PERSONALIZED_INSIGHTS : "порождает_инсайт"
+    PERSONALIZED_INSIGHTS ||--o{ AGENT_EXECUTION_TRACES : "трассируется"
     AGENT_EXECUTION_TRACES }o..o{ COMPANIES : "учитывает_профиль"
-
 ```

@@ -25,8 +25,8 @@ except ImportError:
 
 # Инициализация пайплайнов
 from .etl.pipeline import ETLPipeline
-from .pipeline.agent_generator import PersonalizedInsightPipeline
-from .etl.database import get_db_connection
+from .pipeline.feed_generator import PersonalizedInsightPipeline
+from .db.connection import get_db_connection, load_sql
 
 etl_pipeline = ETLPipeline()
 insight_pipeline = PersonalizedInsightPipeline()
@@ -77,27 +77,27 @@ if FASTAPI_AVAILABLE:
             raise HTTPException(status_code=500, detail=str(e))
 
     @app.post("/api/ml/etl/load_analytics")
-    def load_analytics_endpoint(analytics_dir: str = "data/analytics", delete_seeds: bool = True):
-        """Парсинг реальных отчетов из data/analytics и наполнение bank_analytics_reports."""
+    def load_analytics_endpoint(analytics_dir: str = "data/analytics"):
+        """Парсинг документов любого расширения (.html, .pdf, .txt) в единую таблицу documents."""
         try:
-            res = etl_pipeline.load_analytics_from_directory(dir_path=analytics_dir, delete_seeds=delete_seeds)
+            res = etl_pipeline.load_analytics_from_directory(dir_path=analytics_dir)
             return res
         except Exception as e:
             logger.error(f"Load analytics failed: {e}")
             raise HTTPException(status_code=500, detail=str(e))
 
-    @app.post("/api/ml/etl/parse_txt")
-    def parse_txt_news_endpoint(path: str = "data/news"):
-        """Парсинг файлов новостей с расширением .txt из файла или директории."""
+    @app.post("/api/ml/etl/parse_documents")
+    def parse_documents_endpoint(path: str = "data/analytics", source_type: str = "news"):
+        """Парсинг документов любого расширения (.html, .pdf, .txt) из файла или каталога."""
         try:
             if os.path.isfile(path):
-                doc = etl_pipeline.process_txt_news_file(path)
+                doc = etl_pipeline.ingest_file(path, default_source_type=source_type)
                 return {"status": "success", "processed": 1 if doc else 0, "document": doc}
             else:
-                docs = etl_pipeline.process_txt_news_directory(path)
+                docs = etl_pipeline.load_from_directory(path, default_source_type=source_type)
                 return {"status": "success", "processed": len(docs), "documents": docs}
         except Exception as e:
-            logger.error(f"Parse txt news failed: {e}")
+            logger.error(f"Parse documents failed: {e}")
             raise HTTPException(status_code=500, detail=str(e))
 
     @app.post("/api/ml/feed/personalized")
@@ -117,17 +117,36 @@ if FASTAPI_AVAILABLE:
     @app.post("/api/ml/chat/query")
     def chat_query(payload: ChatRequest):
         """Интерактивный диалог с AI-ассистентом с учетом контекста компании и экспертизы банка."""
-        try:
-            company = insight_pipeline.fetch_company_profile(payload.company_id) or {}
-            # Формирование контекстного ответа с учетом позиции Альфа-Банка
-            response_text = (
-                f"Экспертный ответ Альфа-Банка для компании {payload.company_id} "
-                f"({company.get('main_okved_name', 'корпоративный клиент')}): "
-                f"В ответ на ваш запрос '{payload.message}': "
-                f"С учетом уровня выручки и открытых кредитных линий рекомендуем "
-                f"обратить внимание на сбалансированность оборотного капитала и рассмотреть "
-                f"инструменты льготного факторинга Альфа-Банка."
+        api_key = os.environ.get("LLM_API_KEY") or os.environ.get("OPENAI_API_KEY")
+        if not api_key:
+            raise HTTPException(
+                status_code=503,
+                detail="LLM model is unavailable: LLM_API_KEY or OPENAI_API_KEY environment variable is not configured."
             )
+        model_name = os.environ.get("LLM_MODEL", "Qwen3.6-35B-A3B")
+        try:
+            from openai import OpenAI
+            client = OpenAI(api_key=api_key, base_url=os.environ.get("LLM_BASE_URL"))
+            company = insight_pipeline.fetch_company_profile(payload.company_id) or {}
+            company_context = insight_pipeline.extractor.format_company_context(company)
+
+            system_prompt = (
+                "Ты — экспертный финансовый консультант и аналитик Альфа-Банка.\n"
+                "Отвечай на вопросы руководства корпоративного клиента четко, лаконично, "
+                "с опорой на финансовый профиль компании и продукты Альфа-Банка.\n\n"
+                f"КОНТЕКСТ КОМПАНИИ:\n{company_context}"
+            )
+
+            response = client.chat.completions.create(
+                model=model_name,
+                messages=[
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": payload.message}
+                ],
+                temperature=0.2
+            )
+            response_text = response.choices[0].message.content
+
             return {
                 "role": "assistant",
                 "content": response_text,
@@ -136,7 +155,7 @@ if FASTAPI_AVAILABLE:
             }
         except Exception as e:
             logger.error(f"Chat query failed: {e}")
-            raise HTTPException(status_code=500, detail=str(e))
+            raise HTTPException(status_code=500, detail=f"LLM model '{model_name}' execution failed: {e}")
 
     @app.get("/api/ml/traces/{trace_id}")
     def get_trace(trace_id: str):
@@ -144,7 +163,7 @@ if FASTAPI_AVAILABLE:
         conn = etl_pipeline.get_connection()
         try:
             with conn.cursor() as cur:
-                cur.execute("SELECT * FROM agent_execution_traces WHERE trace_id = %s", (trace_id,))
+                cur.execute(load_sql("get_agent_trace.sql"), (trace_id,))
                 row = cur.fetchone()
                 if not row:
                     raise HTTPException(status_code=404, detail="Трассировка не найдена")
@@ -199,15 +218,16 @@ else:
                 res = etl_pipeline.run_full_sync(include_synthetic=True)
                 self._send_json(200, res)
             elif parsed.path == "/api/ml/etl/load_analytics":
-                res = etl_pipeline.load_analytics_from_directory("data/analytics", delete_seeds=True)
+                res = etl_pipeline.load_analytics_from_directory("data/analytics")
                 self._send_json(200, res)
-            elif parsed.path == "/api/ml/etl/parse_txt":
+            elif parsed.path in ("/api/ml/etl/parse_documents", "/api/ml/etl/parse_txt"):
                 path = body.get("path", "data/analytics")
+                stype = body.get("source_type", "news")
                 if os.path.isfile(path):
-                    doc = etl_pipeline.process_txt_news_file(path)
+                    doc = etl_pipeline.ingest_file(path, default_source_type=stype)
                     self._send_json(200, {"status": "success", "processed": 1 if doc else 0, "document": doc})
                 else:
-                    docs = etl_pipeline.process_txt_news_directory(path)
+                    docs = etl_pipeline.load_from_directory(path, default_source_type=stype)
                     self._send_json(200, {"status": "success", "processed": len(docs), "documents": docs})
             elif parsed.path == "/api/ml/feed/personalized":
                 company_id = body.get("company_id", "U_67")
@@ -218,11 +238,37 @@ else:
             elif parsed.path == "/api/ml/chat/query":
                 company_id = body.get("company_id", "U_67")
                 msg = body.get("message", "")
-                self._send_json(200, {
-                    "role": "assistant",
-                    "content": f"Экспертный ответ Альфа-Банка для компании {company_id}: запрос '{msg}' обработан.",
-                    "company_id": company_id
-                })
+                api_key = os.environ.get("LLM_API_KEY") or os.environ.get("OPENAI_API_KEY")
+                if not api_key:
+                    self._send_json(503, {
+                        "error": "LLM model is unavailable: LLM_API_KEY or OPENAI_API_KEY is not configured."
+                    })
+                else:
+                    model_name = os.environ.get("LLM_MODEL", "Qwen3.6-35B-A3B")
+                    try:
+                        from openai import OpenAI
+                        client = OpenAI(api_key=api_key, base_url=os.environ.get("LLM_BASE_URL"))
+                        company = insight_pipeline.fetch_company_profile(company_id) or {}
+                        company_context = insight_pipeline.extractor.format_company_context(company)
+                        system_prompt = (
+                            "Ты — экспертный финансовый консультант и аналитик Альфа-Банка.\n"
+                            f"КОНТЕКСТ КОМПАНИИ:\n{company_context}"
+                        )
+                        response = client.chat.completions.create(
+                            model=model_name,
+                            messages=[
+                                {"role": "system", "content": system_prompt},
+                                {"role": "user", "content": msg}
+                            ],
+                            temperature=0.2
+                        )
+                        self._send_json(200, {
+                            "role": "assistant",
+                            "content": response.choices[0].message.content,
+                            "company_id": company_id
+                        })
+                    except Exception as e:
+                        self._send_json(500, {"error": f"LLM model '{model_name}' execution failed: {e}"})
             else:
                 self._send_json(404, {"error": "Endpoint not found"})
 
