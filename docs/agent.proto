@@ -1,0 +1,83 @@
+syntax = "proto3";
+
+package agent;
+
+option go_package = "github.com/event-intel/event-intel/backend/internal/mlclient/pb";
+
+service AgentService {
+  rpc GeneratePersonalizedFeed(PersonalizedFeedRequest) returns (PersonalizedFeedResponse);
+  rpc SendChatMessage(ChatQueryRequest) returns (ChatQueryResponse);
+  rpc GetExecutionTrace(TraceRequest) returns (TraceResponse);
+}
+
+message PersonalizedFeedRequest {
+  string company_id = 1;
+  string user_query = 2;
+  int32 top_n = 3;
+}
+
+message PersonalizedFeedResponse {
+  string company_id = 1;
+  string company_name = 2;
+  double revenue = 3;
+  repeated BusinessInsight insights = 4;
+  repeated string trace_ids = 5;
+  int64 execution_time_ms = 6;
+}
+
+message BusinessInsight {
+  string id = 1;
+  string document_id = 2;
+  string title = 3;
+  string event_facts = 4;
+  string relevance_reason = 5;
+  string potential_risks = 6;
+  string potential_opportunities = 7;
+  string alfa_bank_position = 8;
+  repeated string recommended_actions = 9;
+  repeated BankProductOffer bank_product_offers = 10;
+  repeated SourceGrounding sources_grounding = 11;
+  double relevance_score = 12;
+  map<string, double> ranking_features = 13;
+  string trace_id = 14;
+}
+
+message BankProductOffer {
+  string product_name = 1;
+  string benefit = 2;
+}
+
+message SourceGrounding {
+  string source_name = 1;
+  string url = 2;
+  string relevance_proof = 3;
+}
+
+message ChatQueryRequest {
+  string company_id = 1;
+  string insight_id = 2;
+  string message = 3;
+}
+
+message ChatQueryResponse {
+  string role = 1;
+  string content = 2;
+  string company_id = 3;
+  string insight_id = 4;
+}
+
+message TraceRequest {
+  string trace_id = 1;
+}
+
+message TraceResponse {
+  string trace_id = 1;
+  string company_id = 2;
+  int32 step_number = 3;
+  string agent_role = 4;
+  string model_name = 5;
+  string input_state_json = 6;
+  string output_state_json = 7;
+  int32 tokens_consumed = 8;
+  int64 execution_time_ms = 9;
+}
