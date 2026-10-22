@@ -77,6 +77,8 @@ Backend принимает access token Keycloak в заголовке `Authoriz
 
 `ANSWER_GENERATOR=stub` включает единственную доступную сейчас реализацию ответов в чате. Она всегда возвращает текст «Демонстрационный ответ: интеграция с ML пока не подключена» и не является аналитикой. Контракт сетевой ML-интеграции пока не реализован.
 
+Auth unit-тесты запускаются командой `cd backend && go test ./internal/auth`. PostgreSQL integration test для синхронизации пользователя можно запустить на отдельной тестовой БД, указав `TEST_DATABASE_URL`: `cd backend && TEST_DATABASE_URL='postgres://postgres:postgres@localhost:5432/event_intel_test?sslmode=disable' go test ./internal/auth -run TestPostgresRepositoryUpsertUserFromKeycloak`. Тест создаёт и удаляет собственную schema; не указывайте production database.
+
 ### Миграции и локальные данные
 
 Миграция `000002_insights_chat` добавляет компании и членство пользователей, инсайты, личные чаты и сообщения. Управление компаниями и членством пока остаётся внешней зависимостью: production API не доверяет `user_id` из запроса и проверяет таблицу `company_memberships`, но публичных методов её заполнения в этом MVP нет.
@@ -102,11 +104,32 @@ go run ./cmd/seeder -company-id 11111111-1111-1111-1111-111111111111
 
 За исключением OIDC-конфигурации, API требует access token Keycloak. Недоступные ресурсы и ресурсы другой компании/пользователя возвращаются как `404`.
 
+#### Ручная проверка авторизации
+
+1. Из корня проекта запустите стенд: `docker compose up --build -d`.
+2. Примените миграции к локальной БД, если ещё не применяли: `migrate -path backend/migrations -database 'postgres://postgres:postgres@localhost:5432/event_intel?sslmode=disable' up`. API не запускает миграции автоматически.
+3. Откройте [Keycloak Admin Console](http://localhost:8081/admin/). Данные администратора master realm заданы в `compose.yaml`: `admin` / `admin`. В переключателе realm выберите `event-intel`.
+4. Пользователи для тестов заранее заданы в [realm-export.json](keycloak/realm-export.json). Логин и пароль совпадают:
+
+| Логин | Роли |
+| --- | --- |
+| `user@event-intel` | `user` |
+| `lawyer@event-intel` | `service_lawyer`, `user` |
+| `admin@event-intel` | `admin`, `user` |
+
+У demo-пользователей заранее заполнены обязательные `firstName` и `lastName`; без них политика User Profile Keycloak возвращает `invalid_grant: Account is not fully set up` при password grant.
+
+5. Чтобы проверить вход в браузере, откройте [Keycloak Account Console](http://localhost:8081/realms/event-intel/account/) и войдите одним из тестовых пользователей. В Admin Console откройте `Users`, выберите пользователя и вкладку `Sessions`, чтобы посмотреть его активные сессии и завершить их.
+6. Для проверки API возьмите access token командой ниже и вызовите `GET /api/v1/users/me`: без токена ожидается `401`, с валидным токеном — `200` с профилем и ролями. Для проверки role guard вызовите `GET /api/v1/feed/moderation/hidden`: обычному `user` ожидается `403`, `service_lawyer` и `admin` должны пройти аутентификацию и проверку роли.
+
+Keycloak импортирует realm-файл при первом старте на пустой БД. Данные Keycloak хранятся в Docker volume, поэтому повторный `docker compose up` не переимпортирует изменённый файл автоматически.
+
 ```sh
 # Получить публичные OIDC endpoints для frontend-клиента.
 curl 'http://localhost:8080/api/v1/auth/oidc'
 
-# Локальный demo flow: получить access token (у demo-пользователя user@event-intel пароль user@event-intel).
+# Только для локальной проверки: получить access token через password grant.
+# В production используйте стандартный OIDC Authorization Code flow.
 TOKEN=$(curl -s -X POST 'http://localhost:8081/realms/event-intel/protocol/openid-connect/token' \
     -H 'Content-Type: application/x-www-form-urlencoded' \
     -d 'grant_type=password' \
@@ -118,7 +141,7 @@ TOKEN=$(curl -s -X POST 'http://localhost:8081/realms/event-intel/protocol/openi
 curl -H "Authorization: Bearer $TOKEN" 'http://localhost:8080/api/v1/users/me'
 
 # Лента: новые инсайты первыми; limit=20 по умолчанию, максимум 100.
-curl -H "Authorization: Bearer $TOKEN" 'http://localhost:8080/api/v1/companies/<COMPANY_UUID>/insights?limit=20'
+curl -H "Authorization: Bearer $TOKEN" 'http://localhost:8080/api/v1/companies/11111111-1111-1111-1111-111111111111/insights?limit=20'
 
 # Полный инсайт, включая analysis и sources.
 curl -H "Authorization: Bearer $TOKEN" 'http://localhost:8080/api/v1/insights/<INSIGHT_UUID>'

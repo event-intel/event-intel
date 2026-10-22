@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"errors"
+	"log"
 	"net/http"
 	"strings"
 
@@ -42,6 +43,7 @@ func (h *Handler) Authenticate(next http.Handler) http.Handler {
 
 		user, err := h.service.SyncUserFromClaims(r.Context(), claims)
 		if err != nil {
+			log.Printf("authentication profile sync failed: %v", err)
 			httpapi.WriteError(w, http.StatusInternalServerError, "internal_error", "Failed to sync user profile")
 			return
 		}

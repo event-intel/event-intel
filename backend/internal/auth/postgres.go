@@ -36,12 +36,12 @@ func (r *PostgresRepository) UpsertUserFromKeycloak(ctx context.Context, id uuid
 	var user User
 	err = tx.QueryRow(ctx, `
                 INSERT INTO users (id, email, keycloak_sub)
-                VALUES ($1, $2, $1::text)
+		VALUES ($1, $2, $3)
                 ON CONFLICT (id) DO UPDATE SET
                         email = EXCLUDED.email,
                         keycloak_sub = EXCLUDED.keycloak_sub
                 RETURNING id, email, created_at`,
-		id, email,
+		id, email, id.String(),
 	).Scan(&user.ID, &user.Email, &user.CreatedAt)
 	if err != nil {
 		return User{}, err
