@@ -132,7 +132,121 @@ curl -b cookie.txt 'http://localhost:8080/api/v1/chats/<CHAT_UUID>/messages?limi
 - Инсайт принадлежит одной компании, а `sources` хранит массив источников; `analysis` хранит структурированный объект.
 - `chat_threads` уникален для пары пользователь-инсайт. Сообщения и чат доступны только владельцу при сохранённом доступе к компании инсайта.
 - Публичного API создания инсайтов нет: записи предназначены для будущей ML-интеграции и локальной seed-команды.
+
+```mermaid
+erDiagram
+    users {
+        UUID id PK
+        TEXT email UK
+        TEXT password_hash
+        TIMESTAMPTZ created_at
+        TIMESTAMPTZ updated_at
+    }
+    sessions {
+        UUID id PK
+        UUID user_id FK
+        BYTEA token_hash UK
+        TIMESTAMPTZ created_at
+        TIMESTAMPTZ expires_at
+    }
+    companies {
+        UUID id PK
+        TEXT name
+        TIMESTAMPTZ created_at
+    }
+    company_memberships {
+        UUID user_id PK, FK
+        UUID company_id PK, FK
+        TIMESTAMPTZ created_at
+    }
+    insights {
+        UUID id PK
+        UUID company_id FK
+        TEXT title
+        TEXT summary
+        JSONB analysis
+        JSONB sources
+        TIMESTAMPTZ published_at
+        TIMESTAMPTZ created_at
+    }
+    chat_threads {
+        UUID id PK
+        UUID user_id FK
+        UUID insight_id FK
+        TIMESTAMPTZ created_at
+    }
+    chat_messages {
+        UUID id PK
+        UUID thread_id FK
+        TEXT role
+        TEXT content
+        TIMESTAMPTZ created_at
+    }
+
+    users ||--o{ sessions : "имеет"
+    users ||--o{ company_memberships : "состоит"
+    companies ||--o{ company_memberships : "предоставляет доступ"
+    companies ||--o{ insights : "получает"
+    users ||--o{ chat_threads : "владеет"
+    insights ||--o{ chat_threads : "обсуждается в"
+    chat_threads ||--o{ chat_messages : "содержит"
+```
+
 ## UML-схемы
+
+### Аутентификация и доступ
+
+```mermaid
+sequenceDiagram
+    actor User as Пользователь
+    participant API as Go API
+    participant DB as PostgreSQL
+
+    User->>API: POST /api/v1/auth/login
+    API->>DB: Проверить пользователя и создать сессию
+    DB-->>API: Пользователь и сессия
+    API-->>User: HttpOnly session cookie
+
+    User->>API: Запрос данных компании или чата + cookie
+    API->>DB: Проверить хеш и срок сессии
+    DB-->>API: user_id
+    API->>DB: Проверить company_memberships
+    alt Доступ есть
+        API-->>User: Результат запроса
+    else Нет сессии или доступа
+        API-->>User: 401 или 404
+    end
+```
+
+### Лента и личный чат
+
+```mermaid
+sequenceDiagram
+    actor User as Пользователь
+    participant API as Go API
+    participant DB as PostgreSQL
+    participant Stub as StubAnswerGenerator
+
+    alt Просмотр ленты
+        User->>API: GET /companies/{id}/insights
+        API->>DB: Проверить доступ и получить инсайты по cursor
+        DB-->>API: Карточки без analysis
+        API-->>User: published_at DESC, id DESC
+    else Открытие чата
+        User->>API: POST /insights/{id}/chat
+        API->>DB: Проверить доступ и получить или создать thread
+        DB-->>API: Один thread для user + insight
+        API-->>User: 200 или 201
+    else Уточняющий вопрос
+        User->>API: POST /chats/{id}/messages
+        API->>DB: Проверить владельца, доступ и загрузить историю
+        API->>Stub: Инсайт, история, новый вопрос
+        Stub-->>API: Демонстрационный ответ
+        API->>DB: Транзакция: user + assistant
+        API-->>User: Пара сообщений, 201
+    end
+```
+
 ## API-контракты
 ## Локальный запуск
 ## Первый спринт: задачи и ответственные
