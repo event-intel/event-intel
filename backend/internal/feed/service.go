@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/event-intel/event-intel/backend/internal/auth"
 	"github.com/google/uuid"
 )
 
@@ -34,8 +33,8 @@ type CompanyAccess interface {
 
 // Repository теперь знает про hidden_insights и фильтрует ленту по ним.
 type Repository interface {
-	ListByCompany(ctx context.Context, companyID uuid.UUID, cursor *Cursor, limit int, includeHidden bool) ([]auth.InsightCard, error)
-	Get(ctx context.Context, insightID uuid.UUID, includeHidden bool) (auth.Insight, error)
+	ListByCompany(ctx context.Context, companyID uuid.UUID, cursor *Cursor, limit int, includeHidden bool) ([]InsightCard, error)
+	Get(ctx context.Context, insightID uuid.UUID, includeHidden bool) (Insight, error)
 	Hide(ctx context.Context, insightID, hiddenBy uuid.UUID, reason string) error
 	Unhide(ctx context.Context, insightID uuid.UUID) error
 	ListHidden(ctx context.Context, pageCursor *HiddenCursor, limit int) ([]HiddenInsight, error)
@@ -61,31 +60,31 @@ func NewService(repo Repository, access CompanyAccess) *Service {
 //
 // Чтобы избежать циклической зависимости (feed импортирует auth, auth не зависит от feed),
 // модераторские роли передаются строкой через параметр roles.
-func (s *Service) List(ctx context.Context, userID, companyID uuid.UUID, roles []string, cursorText string, limit int) (auth.Page, error) {
+func (s *Service) List(ctx context.Context, userID, companyID uuid.UUID, roles []string, cursorText string, limit int) (Page, error) {
 	if limit < 1 || limit > MaxLimit {
-		return auth.Page{}, ErrInvalidInput
+		return Page{}, ErrInvalidInput
 	}
 	cursor, err := decodeCursor(cursorText)
 	if err != nil {
-		return auth.Page{}, ErrInvalidInput
+		return Page{}, ErrInvalidInput
 	}
 
 	isModerator := hasModeratorRole(roles)
 	if !isModerator {
 		allowed, err := s.access.HasAccess(ctx, userID, companyID)
 		if err != nil {
-			return auth.Page{}, fmt.Errorf("check company access: %w", err)
+			return Page{}, fmt.Errorf("check company access: %w", err)
 		}
 		if !allowed {
-			return auth.Page{}, ErrNotFound
+			return Page{}, ErrNotFound
 		}
 	}
 
 	items, err := s.repo.ListByCompany(ctx, companyID, cursor, limit+1, isModerator)
 	if err != nil {
-		return auth.Page{}, fmt.Errorf("list insights: %w", err)
+		return Page{}, fmt.Errorf("list insights: %w", err)
 	}
-	page := auth.Page{Items: items}
+	page := Page{Items: items}
 	if len(items) > limit {
 		page.Items = items[:limit]
 		last := page.Items[len(page.Items)-1]
@@ -94,28 +93,33 @@ func (s *Service) List(ctx context.Context, userID, companyID uuid.UUID, roles [
 	return page, nil
 }
 
-// Get возвращает полный инсайт по ID.
+// Get возвращает полный инсайт для обычного пользователя.
+func (s *Service) Get(ctx context.Context, userID, insightID uuid.UUID) (Insight, error) {
+	return s.GetForRoles(ctx, userID, insightID, nil)
+}
+
+// GetForRoles возвращает полный инсайт по ID с учетом ролей пользователя.
 //
 // Видимость:
 //   - Для модераторов скрытый инсайт всё равно возвращается.
 //   - Для обычных пользователей скрытый инсайт возвращает ErrNotFound (404).
 //   - Для обычных пользователей проверяется company_memberships.
-func (s *Service) Get(ctx context.Context, userID, insightID uuid.UUID, roles []string) (auth.Insight, error) {
+func (s *Service) GetForRoles(ctx context.Context, userID, insightID uuid.UUID, roles []string) (Insight, error) {
 	isModerator := hasModeratorRole(roles)
 	insight, err := s.repo.Get(ctx, insightID, isModerator)
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
-			return auth.Insight{}, ErrNotFound
+			return Insight{}, ErrNotFound
 		}
-		return auth.Insight{}, fmt.Errorf("get insight: %w", err)
+		return Insight{}, fmt.Errorf("get insight: %w", err)
 	}
 	if !isModerator {
 		allowed, err := s.access.HasAccess(ctx, userID, insight.CompanyID)
 		if err != nil {
-			return auth.Insight{}, fmt.Errorf("check company access: %w", err)
+			return Insight{}, fmt.Errorf("check company access: %w", err)
 		}
 		if !allowed {
-			return auth.Insight{}, ErrNotFound
+			return Insight{}, ErrNotFound
 		}
 	}
 	return insight, nil
@@ -149,19 +153,19 @@ func (s *Service) Unhide(ctx context.Context, insightID uuid.UUID) error {
 
 // ListHidden — для модераторского UI: список всех скрытых инсайтов
 // (с компанией, причиной, кто скрыл).
-func (s *Service) ListHidden(ctx context.Context, cursorText string, limit int) (auth.HiddenPage, error) {
+func (s *Service) ListHidden(ctx context.Context, cursorText string, limit int) (HiddenPage, error) {
 	if limit < 1 || limit > MaxLimit {
-		return auth.HiddenPage{}, ErrInvalidInput
+		return HiddenPage{}, ErrInvalidInput
 	}
 	cursor, err := decodeHiddenCursor(cursorText)
 	if err != nil {
-		return auth.HiddenPage{}, ErrInvalidInput
+		return HiddenPage{}, ErrInvalidInput
 	}
 	items, err := s.repo.ListHidden(ctx, cursor, limit+1)
 	if err != nil {
-		return auth.HiddenPage{}, fmt.Errorf("list hidden: %w", err)
+		return HiddenPage{}, fmt.Errorf("list hidden: %w", err)
 	}
-	page := auth.HiddenPage{Items: items}
+	page := HiddenPage{Items: items}
 	if len(items) > limit {
 		page.Items = items[:limit]
 		last := page.Items[len(page.Items)-1]

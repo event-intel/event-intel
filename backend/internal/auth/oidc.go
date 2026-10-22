@@ -31,11 +31,10 @@ var (
 // нужен отдельный тип с UnmarshalJSON.
 type Claims struct {
 	jwt.RegisteredClaims
-	Email          string         `json:"email"`
-	EmailVerified  bool           `json:"email_verified"`
-	PreferredName  string         `json:"preferred_username"`
-	RealmAccess    RealmAccess    `json:"realm_access"`
-	ResourceAccess map[string]any `json:"resource_access"`
+	Email         string      `json:"email"`
+	EmailVerified bool        `json:"email_verified"`
+	PreferredName string      `json:"preferred_username"`
+	RealmAccess   RealmAccess `json:"realm_access"`
 }
 
 type RealmAccess struct {
@@ -57,13 +56,12 @@ type Verifier struct {
 	cacheExpiry time.Time
 }
 
-// NewVerifier создаёт верификатор для realm-а.
-//
-// issuer = KEYCLOAK_URL/realms/KEYCLOAK_REALM
+// NewVerifier creates a verifier using the internal URL for JWKS and the
+// externally advertised URL for the issuer claim.
 // audience = KEYCLOAK_CLIENT_ID
-func NewVerifier(keycloakURL, realm, audience string) *Verifier {
-	issuer := strings.TrimRight(keycloakURL, "/") + "/realms/" + realm
-	jwksURL := issuer + "/protocol/openid-connect/certs"
+func NewVerifier(keycloakURL, issuerURL, realm, audience string) *Verifier {
+	issuer := strings.TrimRight(issuerURL, "/") + "/realms/" + realm
+	jwksURL := strings.TrimRight(keycloakURL, "/") + "/realms/" + realm + "/protocol/openid-connect/certs"
 	return &Verifier{
 		issuer:     issuer,
 		audience:   audience,
@@ -103,8 +101,7 @@ func (v *Verifier) Verify(ctx context.Context, rawToken string) (Claims, error) 
 		return Claims{}, ErrWrongIssuer
 	}
 
-	// Audience: Keycloak помещает ожидаемого клиента либо в aud, либо в azp,
-	// либо в обоих. Принимаем, если хотя бы один из них совпадает.
+	// The API client must be an intended token audience. azp alone is not enough.
 	if !v.audienceMatches(claims) {
 		return Claims{}, ErrWrongAudience
 	}
@@ -124,13 +121,6 @@ func (v *Verifier) audienceMatches(claims Claims) bool {
 			return true
 		}
 	}
-	// Fallback: проверяем azp (authorized party), если aud отсутствует.
-	// Keycloak иногда кладёт клиент в azp вместо aud.
-	if claims.ResourceAccess != nil {
-		if _, ok := claims.ResourceAccess[v.audience]; ok {
-			return true
-		}
-	}
 	return false
 }
 
@@ -144,12 +134,13 @@ func (v *Verifier) keyForToken(ctx context.Context, t *jwt.Token) (any, error) {
 
 	v.mu.RLock()
 	key, ok := v.cachedKeys[kid]
+	cacheValid := time.Now().Before(v.cacheExpiry)
 	v.mu.RUnlock()
-	if ok && time.Now().Before(v.cacheExpiry) {
+	if ok && cacheValid {
 		return key, nil
 	}
 
-	if err := v.refreshKeys(ctx); err != nil {
+	if err := v.refreshKeys(ctx, kid, !ok); err != nil {
 		return nil, err
 	}
 
@@ -164,13 +155,15 @@ func (v *Verifier) keyForToken(ctx context.Context, t *jwt.Token) (any, error) {
 
 // refreshKeys тянет JWKS из Keycloak и обновляет кэш.
 // Защищён мьютексом записи; параллельные запросы ждут окончания запроса.
-func (v *Verifier) refreshKeys(ctx context.Context) error {
+func (v *Verifier) refreshKeys(ctx context.Context, requestedKID string, force bool) error {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 
 	// Double-check после блокировки: возможно, другой поток уже обновил.
 	if time.Now().Before(v.cacheExpiry) && len(v.cachedKeys) > 0 {
-		return nil
+		if _, exists := v.cachedKeys[requestedKID]; exists || !force {
+			return nil
+		}
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, v.jwksURL, nil)

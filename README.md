@@ -63,6 +63,8 @@ Article — публикация; Event — событие, объединяющ
 
 Скопируйте `.env.example` в `.env`, запустите PostgreSQL и загрузите переменные окружения. При установленном CLI `golang-migrate` миграции запускаются отдельно, до старта API:
 
+Compose-конфигурация Keycloak использует `start-dev` и демонстрационные учётные данные из realm export; это только локальный стенд, не используйте эти пароли и настройки в production.
+
 ```sh
 cp .env.example .env
 set -a; . ./.env; set +a
@@ -71,7 +73,7 @@ cd backend
 go run ./cmd/server
 ```
 
-Для локального HTTP оставьте `COOKIE_SECURE=false`. В production используйте HTTPS и `APP_ENV=production` (или явно задайте `COOKIE_SECURE=true`). API слушает `HTTP_ADDR` (по умолчанию `:8080`).
+Backend принимает access token Keycloak в заголовке `Authorization: Bearer`. `KEYCLOAK_URL` — адрес, доступный backend-у для запроса JWKS; `KEYCLOAK_EXTERNAL_URL` — публичный адрес realm-а, который должен совпадать с `iss` в токене. API слушает `HTTP_ADDR` (по умолчанию `:8080`).
 
 `ANSWER_GENERATOR=stub` включает единственную доступную сейчас реализацию ответов в чате. Она всегда возвращает текст «Демонстрационный ответ: интеграция с ML пока не подключена» и не является аналитикой. Контракт сетевой ML-интеграции пока не реализован.
 
@@ -98,30 +100,39 @@ go run ./cmd/seeder -company-id 11111111-1111-1111-1111-111111111111
 
 ### Лента и чаты
 
-Все методы ниже требуют cookie `session`, полученную через `POST /api/v1/auth/login`. Недоступные ресурсы и ресурсы другой компании/пользователя возвращаются как `404`.
+За исключением OIDC-конфигурации, API требует access token Keycloak. Недоступные ресурсы и ресурсы другой компании/пользователя возвращаются как `404`.
 
 ```sh
-# Войти и сохранить проверенную сервером session cookie.
-curl -c cookie.txt -H 'Content-Type: application/json' \
-  -d '{"email":"user@example.com","password":"a password with spaces"}' \
-  'http://localhost:8080/api/v1/auth/login'
+# Получить публичные OIDC endpoints для frontend-клиента.
+curl 'http://localhost:8080/api/v1/auth/oidc'
+
+# Локальный demo flow: получить access token (у demo-пользователя user@event-intel пароль user@event-intel).
+TOKEN=$(curl -s -X POST 'http://localhost:8081/realms/event-intel/protocol/openid-connect/token' \
+    -H 'Content-Type: application/x-www-form-urlencoded' \
+    -d 'grant_type=password' \
+    -d 'client_id=event-intel-api' \
+    -d 'username=user@event-intel' \
+    -d 'password=user@event-intel' | jq -r '.access_token')
+
+# Текущий профиль и роли.
+curl -H "Authorization: Bearer $TOKEN" 'http://localhost:8080/api/v1/users/me'
 
 # Лента: новые инсайты первыми; limit=20 по умолчанию, максимум 100.
-curl -b cookie.txt 'http://localhost:8080/api/v1/companies/<COMPANY_UUID>/insights?limit=20'
+curl -H "Authorization: Bearer $TOKEN" 'http://localhost:8080/api/v1/companies/<COMPANY_UUID>/insights?limit=20'
 
 # Полный инсайт, включая analysis и sources.
-curl -b cookie.txt 'http://localhost:8080/api/v1/insights/<INSIGHT_UUID>'
+curl -H "Authorization: Bearer $TOKEN" 'http://localhost:8080/api/v1/insights/<INSIGHT_UUID>'
 
 # Получить или создать личный чат: 201 при создании, 200 при повторном вызове.
-curl -X POST -b cookie.txt 'http://localhost:8080/api/v1/insights/<INSIGHT_UUID>/chat'
+curl -X POST -H "Authorization: Bearer $TOKEN" 'http://localhost:8080/api/v1/insights/<INSIGHT_UUID>/chat'
 
 # Отправить вопрос и атомарно сохранить вопрос и демонстрационный ответ.
-curl -X POST -b cookie.txt -H 'Content-Type: application/json' \
+curl -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
   -d '{"content":"Как это может повлиять на оборотный капитал?"}' \
   'http://localhost:8080/api/v1/chats/<CHAT_UUID>/messages'
 
 # История чата.
-curl -b cookie.txt 'http://localhost:8080/api/v1/chats/<CHAT_UUID>/messages?limit=50'
+curl -H "Authorization: Bearer $TOKEN" 'http://localhost:8080/api/v1/chats/<CHAT_UUID>/messages?limit=50'
 ```
 
 Пагинация использует непрозрачный `next_cursor`, который передаётся следующим запросом как `cursor`. Лента отсортирована по `published_at DESC, id DESC`. История сообщений выдаётся от старых к новым по `created_at ASC, id ASC`; курсор двигается вперёд, после последнего сообщения текущей страницы.
@@ -138,16 +149,14 @@ erDiagram
     users {
         UUID id PK
         TEXT email UK
-        TEXT password_hash
+        TEXT keycloak_sub UK
         TIMESTAMPTZ created_at
         TIMESTAMPTZ updated_at
     }
-    sessions {
-        UUID id PK
-        UUID user_id FK
-        BYTEA token_hash UK
+    user_roles {
+        UUID user_id PK, FK
+        TEXT role PK
         TIMESTAMPTZ created_at
-        TIMESTAMPTZ expires_at
     }
     companies {
         UUID id PK
@@ -183,7 +192,7 @@ erDiagram
         TIMESTAMPTZ created_at
     }
 
-    users ||--o{ sessions : "имеет"
+    users ||--o{ user_roles : "имеет"
     users ||--o{ company_memberships : "состоит"
     companies ||--o{ company_memberships : "предоставляет доступ"
     companies ||--o{ insights : "получает"
@@ -200,16 +209,17 @@ erDiagram
 sequenceDiagram
     actor User as Пользователь
     participant API as Go API
+    participant KC as Keycloak
     participant DB as PostgreSQL
 
-    User->>API: POST /api/v1/auth/login
-    API->>DB: Проверить пользователя и создать сессию
-    DB-->>API: Пользователь и сессия
-    API-->>User: HttpOnly session cookie
+    User->>KC: OIDC login
+    KC-->>User: Access token
 
-    User->>API: Запрос данных компании или чата + cookie
-    API->>DB: Проверить хеш и срок сессии
-    DB-->>API: user_id
+    User->>API: Запрос + Authorization: Bearer token
+    API->>KC: Загрузить JWKS (с кешированием)
+    KC-->>API: Публичные ключи
+    API->>API: Проверить подпись, issuer, audience, срок и роли
+    API->>DB: Синхронизировать профиль и роли
     API->>DB: Проверить company_memberships
     alt Доступ есть
         API-->>User: Результат запроса

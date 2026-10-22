@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/event-intel/event-intel/backend/internal/auth"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -27,7 +26,7 @@ func NewPostgresRepository(pool *pgxpool.Pool) *PostgresRepository {
 // includeHidden=true  — возвращает все, включая скрытые (для модераторского UI).
 //
 // Сортировка: published_at DESC, id DESC — как и в исходной реализации.
-func (r *PostgresRepository) ListByCompany(ctx context.Context, companyID uuid.UUID, cursor *auth.Cursor, limit int, includeHidden bool) ([]auth.InsightCard, error) {
+func (r *PostgresRepository) ListByCompany(ctx context.Context, companyID uuid.UUID, cursor *Cursor, limit int, includeHidden bool) ([]InsightCard, error) {
 	query := `
 		SELECT i.id, i.company_id, i.title, i.summary, i.published_at
 		FROM insights i`
@@ -52,9 +51,9 @@ func (r *PostgresRepository) ListByCompany(ctx context.Context, companyID uuid.U
 	}
 	defer rows.Close()
 
-	items := make([]auth.InsightCard, 0, limit)
+	items := make([]InsightCard, 0, limit)
 	for rows.Next() {
-		var item auth.InsightCard
+		var item InsightCard
 		if err := rows.Scan(&item.ID, &item.CompanyID, &item.Title, &item.Summary, &item.PublishedAt); err != nil {
 			return nil, err
 		}
@@ -67,7 +66,7 @@ func (r *PostgresRepository) ListByCompany(ctx context.Context, companyID uuid.U
 //
 // includeHidden=false — для скрытого инсайта возвращает ErrNotFound (404).
 // includeHidden=true  — возвращает даже если скрыт.
-func (r *PostgresRepository) Get(ctx context.Context, insightID uuid.UUID, includeHidden bool) (auth.Insight, error) {
+func (r *PostgresRepository) Get(ctx context.Context, insightID uuid.UUID, includeHidden bool) (Insight, error) {
 	query := `
 		SELECT i.id, i.company_id, i.title, i.summary, i.analysis, i.sources, i.published_at, i.created_at
 		FROM insights i`
@@ -80,13 +79,13 @@ func (r *PostgresRepository) Get(ctx context.Context, insightID uuid.UUID, inclu
 		query += ` AND h.insight_id IS NULL`
 	}
 
-	var insight auth.Insight
+	var insight Insight
 	err := r.pool.QueryRow(ctx, query, args...).Scan(
 		&insight.ID, &insight.CompanyID, &insight.Title, &insight.Summary,
 		&insight.Analysis, &insight.Sources, &insight.PublishedAt, &insight.CreatedAt,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return auth.Insight{}, auth.ErrNotFound
+		return Insight{}, ErrNotFound
 	}
 	return insight, err
 }
@@ -105,12 +104,12 @@ func (r *PostgresRepository) Hide(ctx context.Context, insightID, hiddenBy uuid.
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) && pgErr.Code == "23503" {
 			// FK violation: insight не существует.
-			return auth.ErrNotFound
+			return ErrNotFound
 		}
 		return err
 	}
 	if tag.RowsAffected() == 0 {
-		return auth.ErrAlreadyHidden
+		return ErrAlreadyHidden
 	}
 	return nil
 }
@@ -139,7 +138,7 @@ type HiddenInsight struct {
 //
 // Сортировка: hidden_at DESC, insight_id DESC (сначала недавно скрытые).
 // Используется только модераторами (admin, service_lawyer).
-func (r *PostgresRepository) ListHidden(ctx context.Context, cursor *auth.HiddenCursor, limit int) ([]HiddenInsight, error) {
+func (r *PostgresRepository) ListHidden(ctx context.Context, cursor *HiddenCursor, limit int) ([]HiddenInsight, error) {
 	query := `
 		SELECT h.insight_id, i.company_id, i.title, i.summary, i.published_at,
 		       h.hidden_by, u.email, h.reason, h.hidden_at

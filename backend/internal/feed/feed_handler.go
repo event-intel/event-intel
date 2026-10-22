@@ -12,10 +12,10 @@ import (
 )
 
 type Handler struct {
-	service *auth.Service
+	service *Service
 }
 
-func NewHandler(service *auth.Service) *Handler {
+func NewHandler(service *Service) *Handler {
 	return &Handler{service: service}
 }
 
@@ -44,7 +44,7 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 		httpapi.WriteError(w, http.StatusNotFound, "not_found", "Resource not found")
 		return
 	}
-	limit := auth.DefaultLimit
+	limit := DefaultLimit
 	if value := r.URL.Query().Get("limit"); value != "" {
 		limit, err = strconv.Atoi(value)
 		if err != nil {
@@ -67,7 +67,7 @@ func (h *Handler) get(w http.ResponseWriter, r *http.Request) {
 		httpapi.WriteError(w, http.StatusNotFound, "not_found", "Resource not found")
 		return
 	}
-	insight, err := h.service.Get(r.Context(), user.ID, insightID, user.Roles)
+	insight, err := h.service.GetForRoles(r.Context(), user.ID, insightID, user.Roles)
 	handleResult(w, insight, err)
 }
 
@@ -92,11 +92,11 @@ func (h *Handler) hide(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := h.service.Hide(r.Context(), insightID, user.ID, input.Reason); err != nil {
 		switch {
-		case errors.Is(err, auth.ErrAlreadyHidden):
+		case errors.Is(err, ErrAlreadyHidden):
 			httpapi.WriteError(w, http.StatusConflict, "already_hidden", "Insight is already hidden")
-		case errors.Is(err, auth.ErrNotFound):
+		case errors.Is(err, ErrNotFound):
 			httpapi.WriteError(w, http.StatusNotFound, "not_found", "Resource not found")
-		case errors.Is(err, auth.ErrInvalidInput):
+		case errors.Is(err, ErrInvalidInput):
 			httpapi.WriteError(w, http.StatusBadRequest, "invalid_input", "Reason is required")
 		default:
 			httpapi.WriteError(w, http.StatusInternalServerError, "internal_error", "An internal error occurred")
@@ -132,7 +132,7 @@ func (h *Handler) listHidden(w http.ResponseWriter, r *http.Request) {
 		httpapi.WriteError(w, http.StatusUnauthorized, "unauthorized", "Authentication required")
 		return
 	}
-	limit := auth.DefaultLimit
+	limit := DefaultLimit
 	if value := r.URL.Query().Get("limit"); value != "" {
 		v, err := strconv.Atoi(value)
 		if err != nil {
@@ -144,7 +144,7 @@ func (h *Handler) listHidden(w http.ResponseWriter, r *http.Request) {
 	page, err := h.service.ListHidden(r.Context(), r.URL.Query().Get("cursor"), limit)
 	if err != nil {
 		switch {
-		case errors.Is(err, auth.ErrInvalidInput):
+		case errors.Is(err, ErrInvalidInput):
 			httpapi.WriteError(w, http.StatusBadRequest, "invalid_input", "Pagination parameters are invalid")
 		default:
 			httpapi.WriteError(w, http.StatusInternalServerError, "internal_error", "An internal error occurred")
@@ -156,9 +156,9 @@ func (h *Handler) listHidden(w http.ResponseWriter, r *http.Request) {
 
 func handleResult(w http.ResponseWriter, result any, err error) {
 	switch {
-	case errors.Is(err, auth.ErrNotFound):
+	case errors.Is(err, ErrNotFound):
 		httpapi.WriteError(w, http.StatusNotFound, "not_found", "Resource not found")
-	case errors.Is(err, auth.ErrInvalidInput):
+	case errors.Is(err, ErrInvalidInput):
 		httpapi.WriteError(w, http.StatusBadRequest, "invalid_input", "Pagination parameters are invalid")
 	case err != nil:
 		httpapi.WriteError(w, http.StatusInternalServerError, "internal_error", "An internal error occurred")

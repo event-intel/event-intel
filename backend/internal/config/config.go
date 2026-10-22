@@ -4,14 +4,12 @@ import (
 	"fmt"
 	"net/url"
 	"os"
-	"strconv"
 	"strings"
 )
 
 type Config struct {
 	DatabaseURL     string
 	HTTPAddr        string
-	CookieSecure    bool
 	AnswerGenerator string
 
 	// Keycloak OIDC
@@ -25,20 +23,6 @@ func Load() (Config, error) {
 	databaseURL := os.Getenv("DATABASE_URL")
 	if databaseURL == "" {
 		return Config{}, fmt.Errorf("DATABASE_URL is required")
-	}
-
-	secure := os.Getenv("COOKIE_SECURE")
-	production := os.Getenv("APP_ENV") == "production"
-	cookieSecure := production
-	if secure != "" {
-		var err error
-		cookieSecure, err = strconv.ParseBool(secure)
-		if err != nil {
-			return Config{}, fmt.Errorf("COOKIE_SECURE must be true or false: %w", err)
-		}
-		if production && !cookieSecure {
-			return Config{}, fmt.Errorf("COOKIE_SECURE cannot be false in production")
-		}
 	}
 
 	addr := os.Getenv("HTTP_ADDR")
@@ -73,6 +57,9 @@ func Load() (Config, error) {
 	if err := validateURL(keycloakURL, "KEYCLOAK_URL"); err != nil {
 		return Config{}, err
 	}
+	if err := validateURL(keycloakExternalURL, "KEYCLOAK_EXTERNAL_URL"); err != nil {
+		return Config{}, err
+	}
 	if strings.TrimSpace(keycloakRealm) == "" {
 		return Config{}, fmt.Errorf("KEYCLOAK_REALM cannot be empty")
 	}
@@ -80,7 +67,6 @@ func Load() (Config, error) {
 	return Config{
 		DatabaseURL:         databaseURL,
 		HTTPAddr:            addr,
-		CookieSecure:        cookieSecure,
 		AnswerGenerator:     answerGenerator,
 		KeycloakURL:         strings.TrimRight(keycloakURL, "/"),
 		KeycloakExternalURL: strings.TrimRight(keycloakExternalURL, "/"),

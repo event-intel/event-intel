@@ -1,22 +1,5 @@
 -- 000003_keycloak_roles.up.sql
--- Переход на OIDC через Keycloak. Добавляем:
--- 1) keycloak_sub в users (внешний идентификатор субъекта из JWT, sub claim)
--- 2) Таблицу ролей user_roles, синхронизируемую из JWT realm_access.roles
--- 3) Таблицу hidden_insights для модерации ленты (роль service_lawyer)
-
--- 1. users.keycloak_sub -------------------------------------------------------
--- password_hash делаем nullable: пользователи, созданные через Keycloak, не имеют локального пароля.
-ALTER TABLE users
-    ALTER COLUMN password_hash DROP NOT NULL;
-
-ALTER TABLE users
-    ADD COLUMN IF NOT EXISTS keycloak_sub TEXT;
-
-CREATE UNIQUE INDEX IF NOT EXISTS users_keycloak_sub_unique_idx
-    ON users (keycloak_sub)
-    WHERE keycloak_sub IS NOT NULL;
-
--- 2. user_roles ---------------------------------------------------------------
+-- Роли Keycloak и функции модерации ленты.
 CREATE TABLE IF NOT EXISTS user_roles (
     user_id   UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     role      TEXT NOT NULL CHECK (role IN ('admin', 'service_lawyer', 'user')),
@@ -26,7 +9,6 @@ CREATE TABLE IF NOT EXISTS user_roles (
 
 CREATE INDEX IF NOT EXISTS user_roles_role_idx ON user_roles (role);
 
--- 3. hidden_insights ----------------------------------------------------------
 -- Запись в этой таблице означает, что insight скрыт из общей ленты модератором
 -- (ролью service_lawyer). Физически мы не удаляем строку, чтобы:
 --   - сохранять историю модерации (кто, когда, по какой причине скрыл)
@@ -41,7 +23,6 @@ CREATE TABLE IF NOT EXISTS hidden_insights (
     PRIMARY KEY (insight_id)
 );
 
--- 4. company_memberships.created_by_admin ------------------------------------
 -- Кто выдал доступ к компании (для аудита admin-действий).
 ALTER TABLE company_memberships
     ADD COLUMN IF NOT EXISTS granted_by UUID REFERENCES users(id);

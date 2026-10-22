@@ -35,7 +35,7 @@ func main() {
 
 	// Auth: Keycloak OIDC verifier + сервис синхронизации профиля.
 	authService := auth.NewService(auth.NewPostgresRepository(pool))
-	verifier := auth.NewVerifier(cfg.KeycloakURL, cfg.KeycloakRealm, cfg.KeycloakClientID)
+	verifier := auth.NewVerifier(cfg.KeycloakURL, cfg.KeycloakExternalURL, cfg.KeycloakRealm, cfg.KeycloakClientID)
 	authHandler := auth.NewHandler(authService, verifier, cfg)
 
 	access := companies.NewPostgresAccessChecker(pool)
