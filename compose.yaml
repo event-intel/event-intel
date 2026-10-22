@@ -1,0 +1,106 @@
+services:
+  # ───────────────────────────────────────────────────────────────────────────
+  # PostgreSQL для основного приложения (users, insights, chats, ...)
+  # ───────────────────────────────────────────────────────────────────────────
+  app-db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: event_intel
+    ports:
+      - "5432:5432"
+    volumes:
+      - app-db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d event_intel"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  # ───────────────────────────────────────────────────────────────────────────
+  # API (Go backend на chi)
+  # ───────────────────────────────────────────────────────────────────────────
+  api:
+    build:
+      context: ./backend
+    environment:
+      APP_ENV: development
+      HTTP_ADDR: ":8080"
+      DATABASE_URL: postgres://postgres:postgres@app-db:5432/event_intel?sslmode=disable
+      ANSWER_GENERATOR: stub
+      KEYCLOAK_URL: http://keycloak:8080
+      KEYCLOAK_REALM: event-intel
+      KEYCLOAK_CLIENT_ID: event-intel-api
+      # Для curl-тестов снаружи контейнера Keycloak доступен на localhost:8081,
+      # но бэк внутри docker-сети ходит на http://keycloak:8080 — это внутренний URL.
+      KEYCLOAK_EXTERNAL_URL: http://localhost:8081
+    ports:
+      - "8080:8080"
+    depends_on:
+      app-db:
+        condition: service_healthy
+      keycloak:
+        condition: service_healthy
+    command: >
+      sh -c "
+        /app/server
+      "
+
+  # ───────────────────────────────────────────────────────────────────────────
+  # PostgreSQL для Keycloak (отдельная база, чтобы ключи и сессии не смешивались)
+  # ───────────────────────────────────────────────────────────────────────────
+  keycloak-db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: keycloak
+      POSTGRES_PASSWORD: keycloak
+      POSTGRES_DB: keycloak
+    volumes:
+      - keycloak-db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U keycloak -d keycloak"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  # ───────────────────────────────────────────────────────────────────────────
+  # Keycloak 25 (Quarkus-based, не legacy WildFly)
+  # Импортирует realm при первом старте (пустая БД keycloak-db).
+  # ───────────────────────────────────────────────────────────────────────────
+  keycloak:
+    image: quay.io/keycloak/keycloak:25.0
+    command:
+      - start-dev
+      - --import-realm
+      - --hostname-strict=false
+      - --proxy=edge
+    environment:
+      # Учётка администратора master realm (для входа в /admin)
+      KEYCLOAK_ADMIN: admin
+      KEYCLOAK_ADMIN_PASSWORD: admin
+      # БД для Keycloak
+      KC_DB: postgres
+      KC_DB_URL: jdbc:postgresql://keycloak-db:5432/keycloak
+      KC_DB_USERNAME: keycloak
+      KC_DB_PASSWORD: keycloak
+      # Импорт realm
+      KEYCLOAK_IMPORT: /opt/keycloak/data/import/realm-export.json
+      KC_HOSTNAME: http://localhost:8081
+    ports:
+      - "8081:8080"
+    volumes:
+      - ./keycloak/realm-export.json:/opt/keycloak/data/import/realm-export.json:ro
+    depends_on:
+      keycloak-db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "exec 3<>/dev/tcp/127.0.0.1/8080; echo -e 'GET /realms/master HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3; head -n 1 <&3 | grep -q 'HTTP/1.1 200'"]
+      interval: 10s
+      timeout: 10s
+      retries: 30
+      start_period: 60s
+
+volumes:
+  app-db-data:
+  keycloak-db-data:

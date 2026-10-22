@@ -2,160 +2,188 @@ package auth
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/json"
+	"crypto/rand"
+	"crypto/rsa"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
+	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
 )
 
-type memoryRepository struct {
-	users    map[string]userRecord
-	sessions map[[32]byte]time.Time
+type testAuthRepository struct {
+	user       User
+	upsertErr  error
+	upsertID   uuid.UUID
+	upsertMail string
+	upsertRole []string
+	calls      int
 }
 
-func newMemoryRepository() *memoryRepository {
-	return &memoryRepository{users: make(map[string]userRecord), sessions: make(map[[32]byte]time.Time)}
-}
-
-func (r *memoryRepository) CreateUser(_ context.Context, id uuid.UUID, email, passwordHash string) (User, error) {
-	if _, exists := r.users[email]; exists {
-		return User{}, ErrEmailTaken
+func (r *testAuthRepository) UpsertUserFromKeycloak(_ context.Context, id uuid.UUID, email string, roles []string) (User, error) {
+	r.calls++
+	r.upsertID = id
+	r.upsertMail = email
+	r.upsertRole = append([]string(nil), roles...)
+	if r.upsertErr != nil {
+		return User{}, r.upsertErr
 	}
-	user := User{ID: id, Email: email, CreatedAt: time.Now()}
-	r.users[email] = userRecord{User: user, PasswordHash: passwordHash}
+	user := User{ID: id, Email: email, Roles: append([]string(nil), roles...)}
+	r.user = user
 	return user, nil
 }
 
-func (r *memoryRepository) FindUserByEmail(_ context.Context, email string) (userRecord, error) {
-	user, exists := r.users[email]
-	if !exists {
-		return userRecord{}, ErrUnauthorized
+func (r *testAuthRepository) ListUserRoles(context.Context, uuid.UUID) ([]string, error) {
+	return append([]string(nil), r.user.Roles...), nil
+}
+
+func TestSyncUserFromClaimsFiltersUnknownRoles(t *testing.T) {
+	userID := uuid.New()
+	repo := &testAuthRepository{}
+	service := NewService(repo)
+	claims := Claims{
+		RegisteredClaims: jwtRegisteredClaims(userID.String()),
+		Email:            "user@example.test",
+		RealmAccess: RealmAccess{Roles: []string{
+			RoleAdmin, "offline_access", "default-roles-event-intel", RoleUser,
+		}},
 	}
-	return user, nil
-}
 
-func (r *memoryRepository) CreateSession(_ context.Context, _ uuid.UUID, hash [32]byte, expires time.Time) error {
-	r.sessions[hash] = expires
-	return nil
-}
-
-func (r *memoryRepository) FindUserByTokenHash(_ context.Context, hash [32]byte, now time.Time) (User, error) {
-	expires, exists := r.sessions[hash]
-	if !exists || !expires.After(now) {
-		return User{}, ErrUnauthorized
+	user, err := service.SyncUserFromClaims(context.Background(), claims)
+	if err != nil {
+		t.Fatalf("SyncUserFromClaims() error = %v", err)
 	}
-	for _, user := range r.users {
-		return user.User, nil
+	if user.ID != userID || user.Email != claims.Email {
+		t.Fatalf("user = %+v", user)
 	}
-	return User{}, ErrUnauthorized
+	wantRoles := []string{RoleAdmin, RoleUser}
+	if !equalRoles(repo.upsertRole, wantRoles) || !equalRoles(user.Roles, wantRoles) {
+		t.Fatalf("synced roles = %v, user roles = %v, want %v", repo.upsertRole, user.Roles, wantRoles)
+	}
 }
 
-func (r *memoryRepository) DeleteSession(_ context.Context, hash [32]byte) error {
-	delete(r.sessions, hash)
-	return nil
+func TestSyncUserFromClaimsDefaultsToUserRole(t *testing.T) {
+	repo := &testAuthRepository{}
+	service := NewService(repo)
+	claims := Claims{RegisteredClaims: jwtRegisteredClaims(uuid.New().String())}
+
+	user, err := service.SyncUserFromClaims(context.Background(), claims)
+	if err != nil {
+		t.Fatalf("SyncUserFromClaims() error = %v", err)
+	}
+	if !equalRoles(user.Roles, []string{RoleUser}) {
+		t.Fatalf("roles = %v, want [%s]", user.Roles, RoleUser)
+	}
 }
 
-func TestAuthHTTPFlow(t *testing.T) {
-	repo := newMemoryRepository()
-	service, err := NewService(repo)
+func TestSyncUserFromClaimsRejectsInvalidSubject(t *testing.T) {
+	repo := &testAuthRepository{}
+	service := NewService(repo)
+	_, err := service.SyncUserFromClaims(context.Background(), Claims{
+		RegisteredClaims: jwtRegisteredClaims("not-a-uuid"),
+	})
+	if !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("SyncUserFromClaims() error = %v, want ErrUnauthorized", err)
+	}
+	if repo.calls != 0 {
+		t.Fatalf("repository calls = %d, want 0", repo.calls)
+	}
+}
+
+func TestSyncUserFromClaimsWrapsRepositoryError(t *testing.T) {
+	wantErr := errors.New("database unavailable")
+	repo := &testAuthRepository{upsertErr: wantErr}
+	service := NewService(repo)
+	_, err := service.SyncUserFromClaims(context.Background(), Claims{
+		RegisteredClaims: jwtRegisteredClaims(uuid.New().String()),
+	})
+	if !errors.Is(err, wantErr) {
+		t.Fatalf("SyncUserFromClaims() error = %v, want wrapped repository error", err)
+	}
+}
+
+func TestAuthenticateAddsUserToRequestContext(t *testing.T) {
+	privateKey, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		t.Fatal(err)
 	}
-	handler := NewHandler(service, false).Routes()
+	verifier, _ := newTestVerifier(t, privateKey, "key-1")
+	userID := uuid.New()
+	claims := validTestClaims()
+	claims.Subject = userID.String()
+	claims.Email = "user@example.test"
+	claims.RealmAccess.Roles = []string{RoleServiceLawyer}
+	token := makeSignedTestToken(t, privateKey, "key-1", claims)
+	repo := &testAuthRepository{}
+	handler := &Handler{service: NewService(repo), verifier: verifier}
+	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		user, ok := UserFromContext(r.Context())
+		if !ok || user.ID != userID || !equalRoles(user.Roles, []string{RoleServiceLawyer}) {
+			http.Error(w, "unexpected user in context", http.StatusInternalServerError)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	request := httptest.NewRequest(http.MethodGet, "/private", nil)
+	request.Header.Set("Authorization", "Bearer "+token)
+	recorder := httptest.NewRecorder()
+	handler.Authenticate(next).ServeHTTP(recorder, request)
 
-	register := httptest.NewRequest(http.MethodPost, "/api/v1/auth/register",
-		strings.NewReader(`{"email":" USER@Example.com ","password":"a password with spaces"}`))
-	register.Header.Set("Content-Type", "application/json")
-	registered := httptest.NewRecorder()
-	handler.ServeHTTP(registered, register)
-	if registered.Code != http.StatusCreated {
-		t.Fatalf("register status = %d, body = %s", registered.Code, registered.Body)
+	if recorder.Code != http.StatusNoContent {
+		t.Fatalf("status = %d, body = %s", recorder.Code, recorder.Body.String())
 	}
-	if strings.Contains(registered.Body.String(), "password") || strings.Contains(registered.Body.String(), "argon2") {
-		t.Fatalf("registration leaked password data: %s", registered.Body)
-	}
-
-	login := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login",
-		strings.NewReader(`{"email":"user@example.com","password":"a password with spaces"}`))
-	login.Header.Set("Content-Type", "application/json")
-	loggedIn := httptest.NewRecorder()
-	handler.ServeHTTP(loggedIn, login)
-	cookies := loggedIn.Result().Cookies()
-	if loggedIn.Code != http.StatusOK || len(cookies) != 1 {
-		t.Fatalf("login status = %d, cookies = %d, body = %s", loggedIn.Code, len(cookies), loggedIn.Body)
-	}
-	cookie := cookies[0]
-	if !cookie.HttpOnly || cookie.SameSite != http.SameSiteLaxMode || cookie.Path != "/" || cookie.Secure {
-		t.Fatalf("unexpected session cookie: %+v", cookie)
-	}
-	if _, exists := repo.sessions[sha256.Sum256([]byte(cookie.Value))]; !exists {
-		t.Fatal("session token hash was not stored")
-	}
-
-	me := httptest.NewRequest(http.MethodGet, "/api/v1/users/me", nil)
-	me.AddCookie(cookie)
-	meResponse := httptest.NewRecorder()
-	handler.ServeHTTP(meResponse, me)
-	var user User
-	if meResponse.Code != http.StatusOK || json.Unmarshal(meResponse.Body.Bytes(), &user) != nil ||
-		user.Email != "user@example.com" {
-		t.Fatalf("unexpected current-user response: %d %s", meResponse.Code, meResponse.Body)
-	}
-
-	logout := httptest.NewRequest(http.MethodPost, "/api/v1/auth/logout", nil)
-	logout.AddCookie(cookie)
-	loggedOut := httptest.NewRecorder()
-	handler.ServeHTTP(loggedOut, logout)
-	if loggedOut.Code != http.StatusNoContent || len(repo.sessions) != 0 {
-		t.Fatalf("logout status = %d, sessions = %d", loggedOut.Code, len(repo.sessions))
+	if repo.calls != 1 {
+		t.Fatalf("repository calls = %d, want 1", repo.calls)
 	}
 }
 
-func TestPasswordHash(t *testing.T) {
-	password := " spaces and Case 123 "
-	encoded, err := hashPassword(password)
-	if err != nil {
-		t.Fatal(err)
+func TestAuthenticateRejectsMissingBearerToken(t *testing.T) {
+	handler := &Handler{}
+	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})
+	request := httptest.NewRequest(http.MethodGet, "/private", nil)
+	recorder := httptest.NewRecorder()
+	handler.Authenticate(next).ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want %d", recorder.Code, http.StatusUnauthorized)
 	}
-	if encoded == password || !verifyPassword(encoded, password) {
-		t.Fatal("password hash did not verify")
-	}
-	if verifyPassword(encoded, password+"x") {
-		t.Fatal("different password unexpectedly verified")
+	if !strings.Contains(recorder.Body.String(), "unauthorized") {
+		t.Fatalf("body = %q, want unauthorized error", recorder.Body.String())
 	}
 }
 
-func TestUnknownUserUsesInvalidCredentials(t *testing.T) {
-	service, err := NewService(newMemoryRepository())
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, _, err = service.Login(context.Background(), "user@example.com", "valid length password")
-	if !errors.Is(err, ErrInvalidCredentials) {
-		t.Fatalf("login error = %v, want invalid credentials", err)
+func TestRequireRoleRejectsUserWithoutRequiredRole(t *testing.T) {
+	handler := &Handler{}
+	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})
+	request := httptest.NewRequest(http.MethodPost, "/admin", nil)
+	request = request.WithContext(context.WithValue(request.Context(), contextKey{}, User{Roles: []string{RoleUser}}))
+	recorder := httptest.NewRecorder()
+	handler.RequireRole(RoleAdmin)(next).ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusForbidden {
+		t.Fatalf("status = %d, want %d", recorder.Code, http.StatusForbidden)
 	}
 }
 
-func TestInputValidation(t *testing.T) {
-	tests := []struct {
-		email, password string
-		valid           bool
-	}{
-		{"user@example.com", "long enough password", true},
-		{" User@Example.com ", "long enough password", true},
-		{"display name <user@example.com>", "long enough password", false},
-		{"user@example.com", "short", false},
-		{"user@example.com", "123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789", false},
+func jwtRegisteredClaims(subject string) jwt.RegisteredClaims {
+	return jwt.RegisteredClaims{Subject: subject}
+}
+
+func equalRoles(got, want []string) bool {
+	if len(got) != len(want) {
+		return false
 	}
-	for _, tt := range tests {
-		if got := validEmail(normalizeEmail(tt.email)) && validPassword(tt.password); got != tt.valid {
-			t.Errorf("valid input for %q = %v, want %v", tt.email, got, tt.valid)
+	for i := range got {
+		if got[i] != want[i] {
+			return false
 		}
 	}
+	return true
 }

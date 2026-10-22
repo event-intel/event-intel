@@ -36,7 +36,7 @@ func (h *Handler) getOrCreate(w http.ResponseWriter, r *http.Request) {
 		writeServiceError(w, ErrNotFound)
 		return
 	}
-	thread, created, err := h.service.GetOrCreate(r.Context(), user.ID, insightID)
+	thread, created, err := h.service.GetOrCreate(r.Context(), user.ID, insightID, user.Roles)
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -67,7 +67,7 @@ func (h *Handler) listMessages(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	page, err := h.service.ListMessages(r.Context(), user.ID, threadID, r.URL.Query().Get("cursor"), limit)
+	page, err := h.service.ListMessages(r.Context(), user.ID, threadID, r.URL.Query().Get("cursor"), limit, user.Roles)
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -93,7 +93,7 @@ func (h *Handler) addMessage(w http.ResponseWriter, r *http.Request) {
 		httpapi.WriteError(w, http.StatusBadRequest, "invalid_json", "Request body must be valid JSON")
 		return
 	}
-	exchange, err := h.service.AddMessage(r.Context(), user.ID, threadID, input.Content)
+	exchange, err := h.service.AddMessage(r.Context(), user.ID, threadID, input.Content, user.Roles)
 	if err != nil {
 		writeServiceError(w, err)
 		return

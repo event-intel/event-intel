@@ -21,7 +21,7 @@ type testRepository struct {
 	items map[uuid.UUID][]InsightCard
 }
 
-func (r testRepository) ListByCompany(_ context.Context, companyID uuid.UUID, cursor *Cursor, limit int) ([]InsightCard, error) {
+func (r testRepository) ListByCompany(_ context.Context, companyID uuid.UUID, cursor *Cursor, limit int, _ bool) ([]InsightCard, error) {
 	items := append([]InsightCard(nil), r.items[companyID]...)
 	sort.Slice(items, func(i, j int) bool {
 		if items[i].PublishedAt.Equal(items[j].PublishedAt) {
@@ -43,7 +43,7 @@ func (r testRepository) ListByCompany(_ context.Context, companyID uuid.UUID, cu
 	return filtered, nil
 }
 
-func (r testRepository) Get(_ context.Context, insightID uuid.UUID) (Insight, error) {
+func (r testRepository) Get(_ context.Context, insightID uuid.UUID, _ bool) (Insight, error) {
 	for _, items := range r.items {
 		for _, item := range items {
 			if item.ID == insightID {
@@ -52,6 +52,14 @@ func (r testRepository) Get(_ context.Context, insightID uuid.UUID) (Insight, er
 		}
 	}
 	return Insight{}, ErrNotFound
+}
+
+func (testRepository) Hide(context.Context, uuid.UUID, uuid.UUID, string) error { return nil }
+
+func (testRepository) Unhide(context.Context, uuid.UUID) error { return nil }
+
+func (testRepository) ListHidden(context.Context, *HiddenCursor, int) ([]HiddenInsight, error) {
+	return nil, nil
 }
 
 func TestFeedIsIsolatedByCompany(t *testing.T) {
@@ -63,11 +71,11 @@ func TestFeedIsIsolatedByCompany(t *testing.T) {
 		companyA: {itemA}, companyB: {itemB},
 	}}, testAccess{allowed: map[uuid.UUID]bool{companyA: true}})
 
-	page, err := service.List(context.Background(), userID, companyA, "", 20)
+	page, err := service.List(context.Background(), userID, companyA, nil, "", 20)
 	if err != nil || len(page.Items) != 1 || page.Items[0].CompanyID != companyA {
 		t.Fatalf("company A page = %+v, error = %v", page, err)
 	}
-	if _, err := service.List(context.Background(), userID, companyB, "", 20); err != ErrNotFound {
+	if _, err := service.List(context.Background(), userID, companyB, nil, "", 20); err != ErrNotFound {
 		t.Fatalf("company B error = %v, want not found", err)
 	}
 }
@@ -87,11 +95,11 @@ func TestFeedCursorWithEqualPublishedAt(t *testing.T) {
 	service := NewService(testRepository{items: map[uuid.UUID][]InsightCard{companyID: items}},
 		testAccess{allowed: map[uuid.UUID]bool{companyID: true}})
 
-	first, err := service.List(context.Background(), uuid.New(), companyID, "", 2)
+	first, err := service.List(context.Background(), uuid.New(), companyID, nil, "", 2)
 	if err != nil || len(first.Items) != 2 || first.NextCursor == "" {
 		t.Fatalf("first page = %+v, error = %v", first, err)
 	}
-	second, err := service.List(context.Background(), uuid.New(), companyID, first.NextCursor, 2)
+	second, err := service.List(context.Background(), uuid.New(), companyID, nil, first.NextCursor, 2)
 	if err != nil || len(second.Items) != 1 || second.Items[0].ID != ids[2] {
 		t.Fatalf("second page = %+v, error = %v", second, err)
 	}
