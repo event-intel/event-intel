@@ -6,7 +6,7 @@ Queries official analytical research and expert stances of Alfa-Bank from the un
 import logging
 from typing import List, Dict, Any, Optional
 
-from ..db.connection import get_all_in_memory_documents, load_sql
+from ..database.connection import get_all_in_memory_documents, load_sql
 
 logger = logging.getLogger("agent.bank_retriever")
 

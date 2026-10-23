@@ -1,5 +1,8 @@
 syntax = "proto3";
 
+// This file documents the CompanyService message schema. The current Go/Python
+// implementation transports JSON payloads over gRPC using a forced JSON codec;
+// generated protobuf wire clients are not compatible with that transport.
 package company;
 
 option go_package = "github.com/event-intel/event-intel/backend/internal/companies/pb";

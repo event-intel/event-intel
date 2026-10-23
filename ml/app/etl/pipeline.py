@@ -6,19 +6,21 @@ and stores records into the single 'documents' table in PostgreSQL (pgvector).
 
 import os
 import logging
+import threading
 from typing import Dict, Any, List, Optional
-from datetime import datetime, timezone
 
-from .cleaner import clean_text, compute_content_hash, extract_file_content
+from .cleaner import clean_text, compute_content_hash
 from .fetcher import DocumentFetcher
 from ..ai.doc_extractor import extract_unified_document, generate_embedding
-from ..db.connection import (
+from ..database.connection import (
     get_db_connection,
     upsert_document,
-    get_all_in_memory_documents
+    find_document_id_by_content_hash
 )
 
 logger = logging.getLogger("etl.pipeline")
+_SYNC_LOCK_KEY = 7419202601
+_SYNC_MUTEX = threading.Lock()
 
 
 class ETLPipeline:
@@ -42,7 +44,7 @@ class ETLPipeline:
         source_type: str = "news",
         source_name: Optional[str] = None,
         file_type: str = "txt"
-    ) -> Dict[str, Any]:
+    ) -> Optional[Dict[str, Any]]:
         """
         Сквозной цикл обработки любого документа (.html, .pdf, .txt):
         1. Извлечение и LLM-нормализация в единую лаконичную схему.
@@ -52,6 +54,10 @@ class ETLPipeline:
         conn = self.get_connection()
         cleaned_text = clean_text(raw_text)
         content_hash = compute_content_hash(title, cleaned_text)
+        existing_id = find_document_id_by_content_hash(conn, content_hash)
+        if existing_id:
+            logger.info("Skipping already ingested document %s", existing_id)
+            return None
 
         source_label = source_name or ("Центр макроэкономического анализа Альфа-Банка" if source_type == "bank_analytics" else "Деловые новости")
 
@@ -136,7 +142,8 @@ class ETLPipeline:
                 source_name=doc["source_name"],
                 file_type=doc["file_type"]
             )
-            results.append(res)
+            if res:
+                results.append(res)
         return results
 
     def load_analytics_from_directory(self, dir_path: str = "data/analytics") -> Dict[str, Any]:
@@ -156,30 +163,66 @@ class ETLPipeline:
         }
 
     def run_full_sync(self) -> Dict[str, Any]:
-        """Запускает опрос внешних RSS лент и локальных документов."""
-        results = []
+        """Poll configured RSS feeds and scan the local analytics directory."""
+        if not _SYNC_MUTEX.acquire(blocking=False):
+            return {"status": "skipped", "reason": "A document sync is already running."}
 
-        # Загрузка RSS
-        rss_articles = self.fetcher.fetch_all_configured_rss()
-        for doc in rss_articles:
-            res = self.process_and_store_document(
-                document_id=doc["document_id"],
-                title=doc["title"],
-                raw_text=doc["raw_text"],
-                source_url=doc["source_url"],
-                source_type=doc.get("source_type", "news"),
-                source_name=doc.get("source_name"),
-                file_type=doc.get("file_type", "html")
+        conn = None
+        database_lock_acquired = False
+        try:
+            conn = self.get_connection()
+            if conn is not None:
+                try:
+                    with conn.cursor() as cur:
+                        cur.execute("SELECT pg_try_advisory_lock(%s)", (_SYNC_LOCK_KEY,))
+                        database_lock_acquired = cur.fetchone()[0]
+                    conn.commit()
+                except Exception as e:
+                    conn.rollback()
+                    raise RuntimeError("Could not acquire the document sync lock.") from e
+
+                if not database_lock_acquired:
+                    return {"status": "skipped", "reason": "A document sync is already running."}
+
+            results = []
+            rss_articles = self.fetcher.fetch_all_configured_rss()
+            for doc in rss_articles:
+                result = self.process_and_store_document(
+                    document_id=doc["document_id"],
+                    title=doc["title"],
+                    raw_text=doc["raw_text"],
+                    source_url=doc["source_url"],
+                    source_type=doc.get("source_type", "news"),
+                    source_name=doc.get("source_name"),
+                    file_type=doc.get("file_type", "html")
+                )
+                if result:
+                    results.append(result)
+
+            local_results = self.load_analytics_from_directory(
+                os.environ.get("ANALYTICS_DIR", "data/analytics")
             )
-            results.append(res)
-
-        # Если внешних статей нет, загружаем локальные из data/analytics
-        if not results:
-            local_results = self.load_analytics_from_directory("data/analytics")
             results.extend(local_results.get("reports", []))
 
-        return {
-            "status": "success",
-            "processed_documents_count": len(results),
-            "documents": results
-        }
+            return {
+                "status": "success",
+                "processed_documents_count": len(results),
+                "documents": results
+            }
+        finally:
+            try:
+                if database_lock_acquired and conn is not None:
+                    try:
+                        with conn.cursor() as cur:
+                            cur.execute("SELECT pg_advisory_unlock(%s)", (_SYNC_LOCK_KEY,))
+                            cur.fetchone()
+                        conn.commit()
+                    except Exception:
+                        logger.exception("Could not release the document sync lock.")
+                        self._conn = None
+                        try:
+                            conn.close()
+                        except Exception:
+                            logger.exception("Could not close the sync database connection.")
+            finally:
+                _SYNC_MUTEX.release()

@@ -35,6 +35,7 @@
 | Номер | Файлы | Назначение |
 |---|---|---|
 | **000001** | `000001_ml_init.up.sql`<br>`000001_ml_init.down.sql` | Создание расширения `pgvector`, единой таблицы знаний `documents` с HNSW-индексом, таблиц персональной ленты `personalized_insights` и аудита агента `agent_execution_traces`. Наполнение таблицы `documents` производится динамически через ETL. |
+| **000002** | `000002_insight_chat_history.up.sql`<br>`000002_insight_chat_history.down.sql` | Создание таблицы `insight_chat_messages` для истории вопросов и ответов, привязанной к персонализированным инсайтам. |
 
 ---
 

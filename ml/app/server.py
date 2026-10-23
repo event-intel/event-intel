@@ -8,6 +8,7 @@ Works with FastAPI/Uvicorn, with fallback to standard library http.server.
 import os
 import json
 import logging
+from uuid import UUID
 from typing import Dict, Any, Optional
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
@@ -26,11 +27,83 @@ except ImportError:
 # Инициализация пайплайнов
 from .etl.pipeline import ETLPipeline
 from .pipeline.feed_generator import PersonalizedInsightPipeline
-from .db.connection import get_db_connection, load_sql
+from .database.connection import get_db_connection, load_sql
 
 etl_pipeline = ETLPipeline()
 insight_pipeline = PersonalizedInsightPipeline()
 
+class ChatServiceUnavailable(RuntimeError):
+    """Raised when chat context cannot be loaded or persisted."""
+
+
+def generate_insight_chat_reply(company_id: str, insight_id: str, message: str) -> Dict[str, Any]:
+    api_key = os.environ.get("LLM_API_KEY") or os.environ.get("OPENAI_API_KEY")
+    if not api_key:
+        raise ChatServiceUnavailable(
+            "LLM model is unavailable: LLM_API_KEY or OPENAI_API_KEY environment variable is not configured."
+        )
+
+    try:
+        insight, previous_exchanges = insight_pipeline.fetch_insight_chat_context(
+            company_id,
+            insight_id
+        )
+    except LookupError:
+        raise
+    except RuntimeError as e:
+        raise ChatServiceUnavailable(str(e)) from e
+
+    model_name = os.environ.get("LLM_MODEL", "Qwen3.6-35B-A3B")
+    try:
+        from openai import OpenAI
+        client = OpenAI(api_key=api_key, base_url=os.environ.get("LLM_BASE_URL"))
+        company = insight_pipeline.fetch_company_profile(company_id) or {}
+        company_context = insight_pipeline.extractor.format_company_context(company)
+        system_prompt = (
+            "Ты — экспертный финансовый консультант и аналитик Альфа-Банка.\n"
+            "Отвечай на вопросы руководства корпоративного клиента четко, лаконично, "
+            "с опорой на финансовый профиль компании и продукты Альфа-Банка.\n\n"
+            f"КОНТЕКСТ КОМПАНИИ:\n{company_context}\n\n"
+            "ИСХОДНЫЙ ИНСАЙТ:\n"
+            f"{json.dumps(insight, ensure_ascii=False, default=str)}"
+        )
+        messages = [{"role": "system", "content": system_prompt}]
+        for exchange in previous_exchanges:
+            messages.append({"role": "user", "content": exchange["question"]})
+            messages.append({"role": "assistant", "content": exchange["answer"]})
+        messages.append({"role": "user", "content": message})
+
+        response = client.chat.completions.create(
+            model=model_name,
+            messages=messages,
+            temperature=0.2
+        )
+        response_text = response.choices[0].message.content
+        if not response_text:
+            raise RuntimeError("LLM returned an empty chat response.")
+    except Exception as e:
+        logger.error(f"Chat query failed: {e}")
+        raise RuntimeError(f"LLM model '{model_name}' execution failed: {e}") from e
+
+    try:
+        insight_pipeline.save_insight_chat_exchange(insight_id, message, response_text)
+    except RuntimeError as e:
+        raise ChatServiceUnavailable(str(e)) from e
+
+    conversation_messages = []
+    for exchange in previous_exchanges:
+        conversation_messages.append({"role": "user", "content": exchange["question"]})
+        conversation_messages.append({"role": "assistant", "content": exchange["answer"]})
+    conversation_messages.append({"role": "user", "content": message})
+    conversation_messages.append({"role": "assistant", "content": response_text})
+
+    return {
+        "role": "assistant",
+        "content": response_text,
+        "company_id": company_id,
+        "insight_id": insight_id,
+        "messages": conversation_messages
+    }
 
 if FASTAPI_AVAILABLE:
     app = FastAPI(
@@ -54,7 +127,7 @@ if FASTAPI_AVAILABLE:
 
     class ChatRequest(BaseModel):
         company_id: str
-        insight_id: Optional[str] = None
+        insight_id: UUID
         message: str
 
     @app.get("/health")
@@ -67,10 +140,10 @@ if FASTAPI_AVAILABLE:
         }
 
     @app.post("/api/ml/etl/sync")
-    def run_etl_sync(include_synthetic: bool = True):
+    def run_etl_sync():
         """Запуск синхронизации новостей, парсинга журнала аналитики и векторизации."""
         try:
-            res = etl_pipeline.run_full_sync(include_synthetic=include_synthetic)
+            res = etl_pipeline.run_full_sync()
             return res
         except Exception as e:
             logger.error(f"ETL Sync failed: {e}")
@@ -117,45 +190,19 @@ if FASTAPI_AVAILABLE:
     @app.post("/api/ml/chat/query")
     def chat_query(payload: ChatRequest):
         """Интерактивный диалог с AI-ассистентом с учетом контекста компании и экспертизы банка."""
-        api_key = os.environ.get("LLM_API_KEY") or os.environ.get("OPENAI_API_KEY")
-        if not api_key:
-            raise HTTPException(
-                status_code=503,
-                detail="LLM model is unavailable: LLM_API_KEY or OPENAI_API_KEY environment variable is not configured."
-            )
-        model_name = os.environ.get("LLM_MODEL", "Qwen3.6-35B-A3B")
         try:
-            from openai import OpenAI
-            client = OpenAI(api_key=api_key, base_url=os.environ.get("LLM_BASE_URL"))
-            company = insight_pipeline.fetch_company_profile(payload.company_id) or {}
-            company_context = insight_pipeline.extractor.format_company_context(company)
-
-            system_prompt = (
-                "Ты — экспертный финансовый консультант и аналитик Альфа-Банка.\n"
-                "Отвечай на вопросы руководства корпоративного клиента четко, лаконично, "
-                "с опорой на финансовый профиль компании и продукты Альфа-Банка.\n\n"
-                f"КОНТЕКСТ КОМПАНИИ:\n{company_context}"
+            return generate_insight_chat_reply(
+                payload.company_id,
+                str(payload.insight_id),
+                payload.message
             )
-
-            response = client.chat.completions.create(
-                model=model_name,
-                messages=[
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": payload.message}
-                ],
-                temperature=0.2
-            )
-            response_text = response.choices[0].message.content
-
-            return {
-                "role": "assistant",
-                "content": response_text,
-                "company_id": payload.company_id,
-                "insight_id": payload.insight_id
-            }
+        except LookupError as e:
+            raise HTTPException(status_code=404, detail=str(e))
+        except ChatServiceUnavailable as e:
+            raise HTTPException(status_code=503, detail=str(e))
         except Exception as e:
             logger.error(f"Chat query failed: {e}")
-            raise HTTPException(status_code=500, detail=f"LLM model '{model_name}' execution failed: {e}")
+            raise HTTPException(status_code=500, detail=str(e))
 
     @app.get("/api/ml/traces/{trace_id}")
     def get_trace(trace_id: str):
@@ -215,7 +262,7 @@ else:
                 body = {}
 
             if parsed.path == "/api/ml/etl/sync":
-                res = etl_pipeline.run_full_sync(include_synthetic=True)
+                res = etl_pipeline.run_full_sync()
                 self._send_json(200, res)
             elif parsed.path == "/api/ml/etl/load_analytics":
                 res = etl_pipeline.load_analytics_from_directory("data/analytics")
@@ -237,47 +284,45 @@ else:
                 self._send_json(200, res)
             elif parsed.path == "/api/ml/chat/query":
                 company_id = body.get("company_id", "U_67")
+                insight_id = body.get("insight_id")
                 msg = body.get("message", "")
-                api_key = os.environ.get("LLM_API_KEY") or os.environ.get("OPENAI_API_KEY")
-                if not api_key:
-                    self._send_json(503, {
-                        "error": "LLM model is unavailable: LLM_API_KEY or OPENAI_API_KEY is not configured."
-                    })
-                else:
-                    model_name = os.environ.get("LLM_MODEL", "Qwen3.6-35B-A3B")
-                    try:
-                        from openai import OpenAI
-                        client = OpenAI(api_key=api_key, base_url=os.environ.get("LLM_BASE_URL"))
-                        company = insight_pipeline.fetch_company_profile(company_id) or {}
-                        company_context = insight_pipeline.extractor.format_company_context(company)
-                        system_prompt = (
-                            "Ты — экспертный финансовый консультант и аналитик Альфа-Банка.\n"
-                            f"КОНТЕКСТ КОМПАНИИ:\n{company_context}"
-                        )
-                        response = client.chat.completions.create(
-                            model=model_name,
-                            messages=[
-                                {"role": "system", "content": system_prompt},
-                                {"role": "user", "content": msg}
-                            ],
-                            temperature=0.2
-                        )
-                        self._send_json(200, {
-                            "role": "assistant",
-                            "content": response.choices[0].message.content,
-                            "company_id": company_id
-                        })
-                    except Exception as e:
-                        self._send_json(500, {"error": f"LLM model '{model_name}' execution failed: {e}"})
+                if not insight_id or not msg:
+                    self._send_json(400, {"error": "insight_id and message are required."})
+                    return
+                try:
+                    insight_id = str(UUID(str(insight_id)))
+                except ValueError:
+                    self._send_json(400, {"error": "insight_id must be a valid UUID."})
+                    return
+
+                try:
+                    result = generate_insight_chat_reply(company_id, insight_id, msg)
+                    self._send_json(200, result)
+                except LookupError as e:
+                    self._send_json(404, {"error": str(e)})
+                except ChatServiceUnavailable as e:
+                    self._send_json(503, {"error": str(e)})
+                except Exception as e:
+                    logger.error(f"Chat query failed: {e}")
+                    self._send_json(500, {"error": str(e)})
             else:
                 self._send_json(404, {"error": "Endpoint not found"})
 
 
 def run_standalone_server(port: int = 8000):
-    """Запуск сервера."""
+    """Запуск серверов ML (gRPC на порту 50052 + HTTP на порту 8000)."""
+    grpc_port = int(os.environ.get("GRPC_PORT", "50052"))
+    try:
+        from .grpc_server import create_grpc_server
+        grpc_srv = create_grpc_server(port=grpc_port)
+        grpc_srv.start()
+        logger.info(f"ML Agent gRPC Server running on 0.0.0.0:{grpc_port}")
+    except Exception as e:
+        logger.error(f"Failed to start ML Agent gRPC Server on port {grpc_port}: {e}")
+
     if FASTAPI_AVAILABLE:
         import uvicorn
-        uvicorn.run("ml.app.server:app", host="0.0.0.0", port=port, reload=False)
+        uvicorn.run("app.server:app", host="0.0.0.0", port=port, reload=False)
     else:
         server = HTTPServer(("0.0.0.0", port), StandaloneMLHandler)
         logger.info(f"ML HTTP Server running on http://0.0.0.0:{port} (standalone mode)")
