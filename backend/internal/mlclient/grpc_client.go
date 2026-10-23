@@ -1,95 +1,106 @@
 package mlclient
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
 	"time"
-
-	agentpb "github.com/event-intel/event-intel/backend/internal/mlclient/pb"
-	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials/insecure"
 )
 
-const DefaultRPCTimeout = 45 * time.Second
-
 type Client struct {
-	connection *grpc.ClientConn
-	service    agentpb.AgentServiceClient
-	timeout    time.Duration
+	baseURL    string
+	httpClient *http.Server
+	client     *http.Client
 }
 
-func NewClient(target string) (*Client, error) {
-	if target == "" {
-		return nil, fmt.Errorf("ML_GRPC_ADDR is required")
-	}
-	connection, err := grpc.NewClient(target, grpc.WithTransportCredentials(insecure.NewCredentials()))
-	if err != nil {
-		return nil, fmt.Errorf("create ML gRPC connection: %w", err)
+func NewClient(baseURL string) *Client {
+	if baseURL == "" {
+		baseURL = "http://localhost:8000"
 	}
 	return &Client{
-		connection: connection,
-		service:    agentpb.NewAgentServiceClient(connection),
-		timeout:    DefaultRPCTimeout,
-	}, nil
-}
-
-func (c *Client) Close() error {
-	return c.connection.Close()
-}
-
-func (c *Client) PersonalizedFeed(ctx context.Context, companyID, query string, topN, offset int32) (*agentpb.PersonalizedFeedResponse, error) {
-	ctx, cancel := context.WithTimeout(ctx, c.timeout)
-	defer cancel()
-	response, err := c.service.GeneratePersonalizedFeed(ctx, &agentpb.PersonalizedFeedRequest{
-		CompanyId: companyID,
-		UserQuery: query,
-		TopN:      topN,
-		Offset:    offset,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("generate personalized feed: %w", err)
+		baseURL: baseURL,
+		client: &http.Client{
+			Timeout: 30 * time.Second,
+		},
 	}
-	return response, nil
 }
 
-func (c *Client) SendChatMessage(ctx context.Context, companyID, insightID, documentID, conversationID, message string) (*agentpb.ChatQueryResponse, error) {
-	ctx, cancel := context.WithTimeout(ctx, c.timeout)
-	defer cancel()
-	response, err := c.service.SendChatMessage(ctx, &agentpb.ChatQueryRequest{
-		CompanyId:      companyID,
-		InsightId:      insightID,
-		Message:        message,
-		ConversationId: conversationID,
-		DocumentId:     documentID,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("send ML chat message: %w", err)
-	}
-	return response, nil
+type FeedRequest struct {
+	CompanyID string `json:"company_id"`
+	Query     string `json:"query,omitempty"`
+	TopN      int    `json:"top_n,omitempty"`
 }
 
-func (c *Client) GetChatHistory(ctx context.Context, companyID, insightID, conversationID string, limit, offset int32) (*agentpb.ChatHistoryResponse, error) {
-	ctx, cancel := context.WithTimeout(ctx, c.timeout)
-	defer cancel()
-	response, err := c.service.GetChatHistory(ctx, &agentpb.ChatHistoryRequest{
-		CompanyId:      companyID,
-		InsightId:      insightID,
-		ConversationId: conversationID,
-		Limit:          limit,
-		Offset:         offset,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("get ML chat history: %w", err)
-	}
-	return response, nil
+type BankProductOffer struct {
+	ProductName string `json:"product_name"`
+	Benefit     string `json:"benefit"`
 }
 
-func (c *Client) GetExecutionTrace(ctx context.Context, traceID string) (*agentpb.TraceResponse, error) {
-	ctx, cancel := context.WithTimeout(ctx, c.timeout)
-	defer cancel()
-	response, err := c.service.GetExecutionTrace(ctx, &agentpb.TraceRequest{TraceId: traceID})
+type SourceGrounding struct {
+	SourceName     string `json:"source_name"`
+	URL            string `json:"url"`
+	RelevanceProof string `json:"relevance_proof"`
+}
+
+type BusinessInsight struct {
+	ID                   string                 `json:"id"`
+	DocumentID           string                 `json:"document_id"`
+	Title                string                 `json:"title"`
+	EventFacts           string                 `json:"event_facts"`
+	RelevanceReason      string                 `json:"relevance_reason"`
+	PotentialRisks       string                 `json:"potential_risks"`
+	PotentialOpportunities string               `json:"potential_opportunities"`
+	AlfaBankPosition     string                 `json:"alfa_bank_position"`
+	RecommendedActions   []string               `json:"recommended_actions"`
+	BankProductOffers    []BankProductOffer     `json:"bank_product_offers"`
+	SourcesGrounding     []SourceGrounding      `json:"sources_grounding"`
+	RelevanceScore       float64                `json:"relevance_score"`
+	RankingFeatures      map[string]float64     `json:"ranking_features"`
+	TraceID              string                 `json:"trace_id"`
+}
+
+type FeedResponse struct {
+	Status          string            `json:"status"`
+	CompanyID       string            `json:"company_id"`
+	CompanyName     string            `json:"company_name"`
+	Revenue         float64           `json:"revenue"`
+	InsightsCount   int               `json:"insights_count"`
+	Insights        []BusinessInsight `json:"insights"`
+	Traces          []string          `json:"traces"`
+	ExecutionTimeMs int64             `json:"execution_time_ms"`
+}
+
+func (c *Client) GetPersonalizedFeed(ctx context.Context, req FeedRequest) (*FeedResponse, error) {
+	url := fmt.Sprintf("%s/api/ml/feed/personalized", c.baseURL)
+	payloadBytes, err := json.Marshal(req)
 	if err != nil {
-		return nil, fmt.Errorf("get ML execution trace: %w", err)
+		return nil, fmt.Errorf("marshal request: %w", err)
 	}
-	return response, nil
+
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(payloadBytes))
+	if err != nil {
+		return nil, fmt.Errorf("create http request: %w", err)
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+
+	resp, err := c.client.Do(httpReq)
+	if err != nil {
+		return nil, fmt.Errorf("do request to ml service: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp.Body)
+		return nil, fmt.Errorf("ml service error (status %d): %s", resp.StatusCode, string(body))
+	}
+
+	var result FeedResponse
+	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+
+	return &result, nil
 }

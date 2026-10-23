@@ -1,0 +1,36 @@
+# Third Party Notices and Component Manifest
+
+This project (Event-Intel / Alfa-Bank Corporate Insight Platform) utilizes open-source components, approved LLM models, and competition datasets under the terms of the Alfa-Bank Hackathon.
+
+## 1. Approved Large Language Models (LLM) & Embeddings
+In accordance with Appendix 3 of the competition rules:
+- **Qwen3.6 35B A3B**: Primary reasoning, analytical summarization, and agentic insight generation.
+- **GLM-5.3-Flash**: Complex macroeconomic analysis and cross-sector impact assessment.
+- **Gemma 4 26B A4B**: Low-latency classification, entity extraction, and OKVED tagging.
+- **DeepSeek-V4.1-Flash**: Supply chain link discovery and relation extraction.
+- **text-embedding-3-small**: Dense vector embeddings (1536 dimensions) for semantic retrieval.
+
+## 2. Competition Datasets
+Provided by Alfa-Bank & Changellenge:
+- `df_Uid_data_hack.csv`: Anonymized legal entities with OKVED codes, financial turnover, banking products, and customs attributes.
+- `df_Fid_Uid_link_hack.csv`: Links between physical persons and corporate entities for group ownership mapping.
+- `df_Uid_payment_hack.csv`: B2B transaction volumes and payment frequencies between companies.
+- `Alfa-Bank Macroeconomic Research Knowledge Base` (Appendix 2): 9 analytical reports from the Alfa-Bank Macroeconomic Research Center.
+
+## 3. Backend Technologies & Open Source Libraries (Go)
+- **Go Programming Language** (BSD-3-Clause)
+- **github.com/go-chi/chi/v5** (MIT License): Lightweight, idiomatic HTTP router.
+- **github.com/jackc/pgx/v5** (MIT License): High-performance PostgreSQL driver and connection pool.
+- **github.com/google/uuid** (BSD-3-Clause): UUID generation and parsing.
+- **golang.org/x/crypto** (BSD-3-Clause): Secure password hashing using Argon2id.
+
+## 4. ML / Data Processing Libraries (Python)
+- **FastAPI / Uvicorn** (MIT / BSD-3-Clause): High-performance async REST API.
+- **Pydantic** (MIT License): Data validation and strict JSON schema generation.
+- **psycopg2-binary / pgvector** (LGPL / PostgreSQL License): PostgreSQL database driver and vector search integration.
+- **OpenAI Python SDK** (Apache-2.0): Client for OpenAI-compatible LLM inference endpoints.
+
+## 5. Storage and Infrastructure
+- **PostgreSQL 16** (PostgreSQL License)
+- **pgvector Extension** (PostgreSQL / Apache-2.0): Vector indexing using HNSW and IVFFlat.
+- **Docker & Docker Compose** (Apache-2.0): Reproducible containerization.
