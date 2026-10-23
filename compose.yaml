@@ -10,6 +10,11 @@ services:
       - "5432:5432"
     volumes:
       - app-db-data-auth-stub:/var/lib/postgresql/data
+      - ./backend/migrations/000001_users.up.sql:/docker-entrypoint-initdb.d/001_backend_users.sql:ro
+      - ./backend/migrations/000002_companies.up.sql:/docker-entrypoint-initdb.d/002_backend_companies.sql:ro
+      - ./backend/migrations/000003_insights_chat.up.sql:/docker-entrypoint-initdb.d/003_backend_insights_chat.sql:ro
+      - ./ml/migrations/000001_ml_init.up.sql:/docker-entrypoint-initdb.d/101_ml_init.sql:ro
+      - ./ml/migrations/000002_insight_chat_history.up.sql:/docker-entrypoint-initdb.d/102_ml_insight_chat_history.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres -d event_intel"]
       interval: 5s
@@ -60,6 +65,20 @@ services:
     volumes:
       - ./data/analytics:/app/data/analytics:ro
 
+  company-seeder:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    entrypoint: ["/app/seeder"]
+    command: ["-data-dir", "/data"]
+    environment:
+      DATABASE_URL: postgres://postgres:postgres@postgres:5432/event_intel?sslmode=disable
+    volumes:
+      - ./data:/data:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+
   backend:
     build:
       context: ./backend
@@ -77,6 +96,8 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      company-seeder:
+        condition: service_completed_successfully
       ml:
         condition: service_started
     command: >
@@ -100,6 +121,8 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      company-seeder:
+        condition: service_completed_successfully
 
 volumes:
   app-db-data-auth-stub:
