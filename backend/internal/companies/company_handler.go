@@ -23,6 +23,11 @@ func (h *Handler) Routes() chi.Router {
 	return r
 }
 
+func (h *Handler) RegisterRoutes(r chi.Router) {
+	r.Get("/api/v1/companies/{id}", h.getCompanyProfile)
+	r.Get("/api/v1/companies/{id}/related", h.getRelatedCompanies)
+}
+
 func (h *Handler) getCompanyProfile(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	if id == "" {

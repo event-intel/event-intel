@@ -310,10 +310,19 @@ else:
 
 
 def run_standalone_server(port: int = 8000):
-    """Запуск сервера."""
+    """Запуск серверов ML (gRPC на порту 50052 + HTTP на порту 8000)."""
+    grpc_port = int(os.environ.get("GRPC_PORT", "50052"))
+    try:
+        from .grpc_server import create_grpc_server
+        grpc_srv = create_grpc_server(port=grpc_port)
+        grpc_srv.start()
+        logger.info(f"ML Agent gRPC Server running on 0.0.0.0:{grpc_port}")
+    except Exception as e:
+        logger.error(f"Failed to start ML Agent gRPC Server on port {grpc_port}: {e}")
+
     if FASTAPI_AVAILABLE:
         import uvicorn
-        uvicorn.run("ml.app.server:app", host="0.0.0.0", port=port, reload=False)
+        uvicorn.run("app.server:app", host="0.0.0.0", port=port, reload=False)
     else:
         server = HTTPServer(("0.0.0.0", port), StandaloneMLHandler)
         logger.info(f"ML HTTP Server running on http://0.0.0.0:{port} (standalone mode)")

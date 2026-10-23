@@ -27,6 +27,18 @@ func NewCompanyGRPCServer(pool *pgxpool.Pool, address string) *CompanyGRPCServer
 	return &CompanyGRPCServer{pool: pool, address: address, grpcServer: grpc.NewServer()}
 }
 
+func NewGRPCServer(service *Service, port int) *CompanyGRPCServer {
+	addr := fmt.Sprintf(":%d", port)
+	if port <= 0 {
+		addr = ":50051"
+	}
+	var pool *pgxpool.Pool
+	if pr, ok := service.repo.(*PostgresRepository); ok {
+		pool = pr.pool
+	}
+	return NewCompanyGRPCServer(pool, addr)
+}
+
 func (s *CompanyGRPCServer) Start() error {
 	listener, err := net.Listen("tcp", s.address)
 	if err != nil {

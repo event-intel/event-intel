@@ -61,3 +61,12 @@ CREATE TABLE IF NOT EXISTS b2b_transactions (
 CREATE INDEX IF NOT EXISTS idx_b2b_payer ON b2b_transactions(payer_id);
 CREATE INDEX IF NOT EXISTS idx_b2b_beneficiary ON b2b_transactions(beneficiary_id);
 CREATE INDEX IF NOT EXISTS idx_b2b_amt ON b2b_transactions(pay_amt DESC);
+
+CREATE TABLE IF NOT EXISTS company_memberships (
+    user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    company_id VARCHAR(64) NOT NULL REFERENCES companies(synthetic_u) ON DELETE CASCADE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (user_id, company_id)
+);
+
+CREATE INDEX IF NOT EXISTS company_memberships_company_id_idx ON company_memberships (company_id);

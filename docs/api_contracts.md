@@ -1,42 +1,76 @@
-# Inter-Service API and gRPC Contracts Specification
+# Inter-Service gRPC Architecture Specification
 
-Данный документ описывает интерфейсы и протоколы взаимодействия между **Core Bank Backend (Go)** и **ML & Personalization Engine (Python)**.
+Данный документ описывает протоколы взаимодействия между **Core Bank Backend (Go)** и **ML & Personalization Engine (Python)**.
+Сервисы взаимодействуют **полностью по протоколу gRPC (Protobuf)** в обоих направлениях.
 
 ---
 
-## 1. Схема межсервисного взаимодействия
+## 1. Схема межсервисного gRPC-взаимодействия
 
 ```
 +---------------------------------------------------------------------------------------+
 |                                    CORE BACKEND (Go)                                  |
 |   - Хранит компании (companies), связи (company_person_links), платежи (b2b_tx)      |
-|   - Предоставляет CompanyService через gRPC (:50051)                                 |
+|   - Сервер: CompanyService (gRPC на порту :50051)                                     |
+|   - Клиент: AgentServiceClient (gRPC подключение к ml:50052)                          |
 +---------------------------------------------------------------------------------------+
        |                                                                   ^
-       | 1. POST /api/ml/feed/personalized (Запрос ленты)                 | 2. rpc GetCompanyProfile (gRPC)
-       | 3. POST /api/ml/chat/query        (Интерактивный диалог)          | 4. rpc GetRelatedCompanies (gRPC)
+       | 1. rpc GeneratePersonalizedFeed (gRPC :50052)                    | 2. rpc GetCompanyProfile (gRPC :50051)
+       | 3. rpc SendChatMessage          (gRPC :50052)                    | 4. rpc GetRelatedCompanies (gRPC :50051)
+       | 5. rpc GetChatHistory           (gRPC :50052)                    |
+       | 6. rpc GetExecutionTrace        (gRPC :50052)                    |
        v                                                                   |
 +---------------------------------------------------------------------------------------+
 |                              ML & ANALYTICS CONTAINER (Python)                        |
-|   - Запрашивает профиль и граф контрагентов у бэкенда через gRPC                      |
-|   - Выполняет 4-канальный гибридный поиск + Feature Engineering ранжирование          |
-|   - Запускает многошагового LLM-агента для синтеза персонализированных инсайтов       |
+|   - Сервер: AgentService (gRPC на порту :50052)                                       |
+|   - Клиент: CompanyServiceClient (gRPC подключение к backend:50051)                   |
+|   - 4-канальный гибридный поиск + Feature Engineering + Multi-step LLM-агент          |
 +---------------------------------------------------------------------------------------+
 ```
 
 ---
 
-## 2. Направление 1: Core Backend $\to$ ML Service
+## 2. Направление 1: Core Backend $\to$ ML Service (gRPC :50052)
 
-ML-сервис слушает порт `:8000` (FastAPI / HTTP Server) и предоставляет следующие конечные точки:
+ML-сервис запускает gRPC-сервер `AgentService` на порту `:50052` (схема [`docs/agent.proto`](agent.proto)).
 
-### 2.1. `POST /api/ml/feed/personalized`
+### 2.1. `rpc GeneratePersonalizedFeed(PersonalizedFeedRequest) returns (PersonalizedFeedResponse)`
 Генерация персональной ленты новостных инсайтов для конкретного клиента банка.
 
-* **URL:** `http://ml:8000/api/ml/feed/personalized`
-* **Метод:** `POST`
-* **Таймаут:** 30 секунд
-* **Content-Type:** `application/json`
+* **gRPC Method:** `/agent.AgentService/GeneratePersonalizedFeed`
+* **Request:** `PersonalizedFeedRequest` (`company_id`, `user_query`, `top_n`, `offset`)
+* **Response:** `PersonalizedFeedResponse` (`company_id`, `company_name`, `revenue`, `insights`, `trace_ids`, `execution_time_ms`)
+
+### 2.2. `rpc SendChatMessage(ChatQueryRequest) returns (ChatQueryResponse)`
+Интерактивный диалог клиента с AI-ассистентом с сохранением контекста компании и экспертизы банка.
+
+* **gRPC Method:** `/agent.AgentService/SendChatMessage`
+* **Request:** `ChatQueryRequest` (`company_id`, `insight_id`, `message`, `conversation_id`, `document_id`)
+* **Response:** `ChatQueryResponse` (`role`, `content`, `company_id`, `insight_id`, `messages`)
+
+### 2.3. `rpc GetChatHistory(ChatHistoryRequest) returns (ChatHistoryResponse)`
+Запрос истории сообщений по инсайту.
+
+* **gRPC Method:** `/agent.AgentService/GetChatHistory`
+* **Request:** `ChatHistoryRequest` (`company_id`, `insight_id`, `conversation_id`, `limit`, `offset`)
+* **Response:** `ChatHistoryResponse` (`items`, `next_offset`, `has_more`)
+
+### 2.4. `rpc GetExecutionTrace(TraceRequest) returns (TraceResponse)`
+Получение аудиторских логов и промежуточных шагов рассуждения агента.
+
+* **gRPC Method:** `/agent.AgentService/GetExecutionTrace`
+* **Request:** `TraceRequest` (`trace_id`)
+* **Response:** `TraceResponse` (`trace_id`, `step_number`, `agent_role`, `model_name`, `tokens_consumed`, `execution_time_ms`)
+
+---
+
+## 2.5. HTTP REST эндпоинты ML (Внутренние / ETL)
+
+ML-сервис также оставляет активным порт `:8000` (FastAPI) для вспомогательных задач ETL-синхронизации и health check:
+- `GET /health`
+- `POST /api/ml/etl/sync`
+- `POST /api/ml/etl/load_analytics`
+- `POST /api/ml/etl/parse_documents`
 
 #### Тело запроса (Request Body):
 ```json

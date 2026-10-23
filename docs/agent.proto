@@ -8,12 +8,14 @@ service AgentService {
   rpc GeneratePersonalizedFeed(PersonalizedFeedRequest) returns (PersonalizedFeedResponse);
   rpc SendChatMessage(ChatQueryRequest) returns (ChatQueryResponse);
   rpc GetExecutionTrace(TraceRequest) returns (TraceResponse);
+  rpc GetChatHistory(ChatHistoryRequest) returns (ChatHistoryResponse);
 }
 
 message PersonalizedFeedRequest {
   string company_id = 1;
   string user_query = 2;
   int32 top_n = 3;
+  int32 offset = 4;
 }
 
 message PersonalizedFeedResponse {
@@ -63,6 +65,8 @@ message ChatQueryRequest {
   string company_id = 1;
   string insight_id = 2;
   string message = 3;
+  string conversation_id = 4;
+  string document_id = 5;
 }
 
 message ChatQueryResponse {
@@ -71,6 +75,27 @@ message ChatQueryResponse {
   string company_id = 3;
   string insight_id = 4;
   repeated ChatMessage messages = 5;
+}
+
+message ChatHistoryRequest {
+  string company_id = 1;
+  string insight_id = 2;
+  string conversation_id = 3;
+  int32 limit = 4;
+  int32 offset = 5;
+}
+
+message ChatHistoryMessage {
+  string id = 1;
+  string role = 2;
+  string content = 3;
+  int64 created_at_unix_ms = 4;
+}
+
+message ChatHistoryResponse {
+  repeated ChatHistoryMessage items = 1;
+  int32 next_offset = 2;
+  bool has_more = 3;
 }
 
 message TraceRequest {
