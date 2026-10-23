@@ -29,12 +29,34 @@ services:
       LLM_API_KEY: "${LLM_API_KEY:-}"
       LLM_BASE_URL: "${LLM_BASE_URL:-}"
       BACKEND_GRPC_ADDR: "backend:50051"
-      BACKEND_REST_URL: "http://backend:8080"
+      ANALYTICS_DIR: "/app/data/analytics"
+    volumes:
+      - ./data/analytics:/app/data/analytics:ro
     ports:
       - "8000:8000"
     depends_on:
       postgres:
         condition: service_healthy
+
+  ml-news-worker:
+    build:
+      context: ./ml
+      dockerfile: Dockerfile
+    container_name: event_intel_ml_news_worker
+    command: ["python3", "-m", "app.etl.worker"]
+    environment:
+      DATABASE_URL: "postgresql://postgres:postgres@postgres:5432/event_intel?sslmode=disable"
+      NEWS_POLL_INTERVAL_SECONDS: "${NEWS_POLL_INTERVAL_SECONDS:-3600}"
+      ANALYTICS_DIR: "/app/data/analytics"
+      LLM_MODEL: "Qwen3.6-35B-A3B"
+      EMBEDDING_MODEL: "text-embedding-3-small"
+      LLM_API_KEY: "${LLM_API_KEY:-}"
+      LLM_BASE_URL: "${LLM_BASE_URL:-}"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    volumes:
+      - ./data/analytics:/app/data/analytics:ro
 
   backend:
     build:

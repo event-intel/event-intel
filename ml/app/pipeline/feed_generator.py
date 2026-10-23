@@ -9,7 +9,7 @@ import time
 import json
 import uuid
 import logging
-from typing import Dict, Any, List, Optional
+from typing import Dict, Any, List, Optional, Tuple
 
 from ..clients.company_client import BackendCompanyClient
 from ..ai.embedder import Embedder
@@ -18,7 +18,7 @@ from ..search.hybrid_search import HybridSearchEngine
 from ..search.reranker import FeatureRanker
 from ..search.bank_retriever import BankAnalyticsRetriever
 from .context import ClientContextExtractor
-from ..db.connection import get_db_connection, get_all_in_memory_documents, load_sql
+from ..database.connection import get_db_connection, get_all_in_memory_documents, load_sql
 
 logger = logging.getLogger("pipeline.agent_generator")
 
@@ -55,6 +55,68 @@ class PersonalizedInsightPipeline:
     def fetch_company_profile(self, company_id: str) -> Optional[Dict[str, Any]]:
         """Запрашивает профиль компании у Go-бэкенда через gRPC-клиент."""
         return self.company_client.get_company_profile(company_id)
+
+    def fetch_insight_chat_context(
+        self,
+        company_id: str,
+        insight_id: str
+    ) -> Tuple[Dict[str, Any], List[Dict[str, str]]]:
+        """Загружает инсайт и историю диалога, принадлежащие компании."""
+        conn = self.get_connection()
+        if conn is None:
+            raise RuntimeError("Хранилище истории чата недоступно.")
+
+        try:
+            with conn.cursor() as cur:
+                cur.execute(
+                    load_sql("fetch_personalized_insight_for_chat.sql"),
+                    (insight_id, company_id)
+                )
+                row = cur.fetchone()
+                if row is None:
+                    conn.rollback()
+                    raise LookupError("Инсайт не найден для указанной компании.")
+
+                columns = [description[0] for description in cur.description]
+                insight = dict(zip(columns, row))
+
+                cur.execute(load_sql("fetch_insight_chat_history.sql"), (insight_id,))
+                history = [
+                    {"question": question, "answer": answer}
+                    for question, answer in cur.fetchall()
+                ]
+
+            conn.rollback()
+            return insight, history
+        except LookupError:
+            raise
+        except Exception as e:
+            conn.rollback()
+            logger.error(f"Не удалось загрузить контекст чата: {e}")
+            raise RuntimeError("Не удалось загрузить контекст чата.") from e
+
+    def save_insight_chat_exchange(
+        self,
+        insight_id: str,
+        question: str,
+        answer: str
+    ) -> None:
+        """Сохраняет завершенную пару вопрос/ответ для инсайта."""
+        conn = self.get_connection()
+        if conn is None:
+            raise RuntimeError("Хранилище истории чата недоступно.")
+
+        try:
+            with conn.cursor() as cur:
+                cur.execute(
+                    load_sql("insert_insight_chat_message.sql"),
+                    (insight_id, question, answer)
+                )
+            conn.commit()
+        except Exception as e:
+            conn.rollback()
+            logger.error(f"Не удалось сохранить историю чата: {e}")
+            raise RuntimeError("Не удалось сохранить историю чата.") from e
 
     def fetch_bank_reports(self) -> List[Dict[str, Any]]:
         """Загружает актуальные аналитические отчеты Альфа-Банка для синергии ранжирования."""
@@ -269,6 +331,7 @@ class PersonalizedInsightPipeline:
             insight_data["relevance_score"] = doc.get("relevance_score")
             insight_data["ranking_features"] = doc.get("ranking_features")
             insight_data["trace_id"] = trace_id
+            insight_data["messages"] = []
 
             insights.append(insight_data)
             traces.append(trace_id)

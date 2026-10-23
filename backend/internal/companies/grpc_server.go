@@ -39,9 +39,9 @@ func (s *GRPCServer) Start() error {
 		return fmt.Errorf("failed to listen on port %d: %w", s.port, err)
 	}
 	s.listener = lis
-	s.grpcServer = grpc.NewServer()
+	s.grpcServer = grpc.NewServer(grpc.ForceServerCodec(jsonCodec{}))
 
-	// Register Company Service using standard gRPC service description
+	// Register Company Service with JSON payloads encoded by jsonCodec.
 	s.registerService(s.grpcServer)
 
 	go func() {
@@ -113,7 +113,7 @@ func (s *GRPCServer) registerService(srv *grpc.Server) {
 		Metadata: "docs/company.proto",
 	}
 
-	// Codec-independent JSON fallback handler for cross-language compatibility
+	// JSON handlers retained for compatibility with the HTTP company endpoints.
 	srv.RegisterService(&serviceDesc, s)
 }
 

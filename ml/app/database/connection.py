@@ -12,7 +12,7 @@ from typing import List, Dict, Any, Optional
 
 logger = logging.getLogger("db.connection")
 
-_SQL_DIR = os.path.join(os.path.dirname(__file__), "sql")
+_SQL_DIR = os.path.join(os.path.dirname(__file__), "sql_queries")
 
 # Глобальное хранилище в памяти для автономного режима без запущенного PostgreSQL
 _IN_MEMORY_DOCUMENTS: Dict[str, Dict[str, Any]] = {}
@@ -67,6 +67,25 @@ def _format_vector(vec: Optional[List[float]]) -> Optional[str]:
     if not vec:
         return None
     return "[" + ",".join(f"{x:.6f}" for x in vec) + "]"
+
+
+def find_document_id_by_content_hash(conn, content_hash: str) -> Optional[str]:
+    """Returns the existing document ID for a content hash, if present."""
+    if conn is None:
+        for document in _IN_MEMORY_DOCUMENTS.values():
+            if document.get("content_hash") == content_hash:
+                return document.get("id")
+        return None
+
+    try:
+        with conn.cursor() as cur:
+            cur.execute(load_sql("find_document_by_content_hash.sql"), (content_hash,))
+            row = cur.fetchone()
+        conn.rollback()
+        return row[0] if row else None
+    except Exception:
+        conn.rollback()
+        raise
 
 
 def upsert_document(

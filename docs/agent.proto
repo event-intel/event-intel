@@ -40,6 +40,12 @@ message BusinessInsight {
   double relevance_score = 12;
   map<string, double> ranking_features = 13;
   string trace_id = 14;
+  repeated ChatMessage messages = 15;
+}
+
+message ChatMessage {
+  string role = 1;
+  string content = 2;
 }
 
 message BankProductOffer {
@@ -64,6 +70,7 @@ message ChatQueryResponse {
   string content = 2;
   string company_id = 3;
   string insight_id = 4;
+  repeated ChatMessage messages = 5;
 }
 
 message TraceRequest {

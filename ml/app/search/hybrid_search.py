@@ -11,7 +11,7 @@ import logging
 from typing import List, Dict, Any, Optional
 
 from ..ai.embedder import Embedder
-from ..db.connection import get_db_connection, get_all_in_memory_documents, load_sql
+from ..database.connection import get_db_connection, get_all_in_memory_documents, load_sql
 
 logger = logging.getLogger("pipeline.search")
 
