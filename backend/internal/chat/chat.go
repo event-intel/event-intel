@@ -61,7 +61,7 @@ func (StubAnswerGenerator) Generate(context.Context, feed.Insight, []Message, st
 }
 
 type InsightProvider interface {
-	GetForRoles(context.Context, uuid.UUID, uuid.UUID, []string) (feed.Insight, error)
+	Get(context.Context, uuid.UUID, uuid.UUID) (feed.Insight, error)
 }
 
 type CompanyAccess interface {
@@ -80,8 +80,8 @@ func NewService(repo Repository, insights InsightProvider, access CompanyAccess,
 	return &Service{repo: repo, insights: insights, access: access, generator: generator, now: time.Now}
 }
 
-func (s *Service) GetOrCreate(ctx context.Context, userID, insightID uuid.UUID, roles []string) (Thread, bool, error) {
-	if _, err := s.insights.GetForRoles(ctx, userID, insightID, roles); err != nil {
+func (s *Service) GetOrCreate(ctx context.Context, userID, insightID uuid.UUID) (Thread, bool, error) {
+	if _, err := s.insights.Get(ctx, userID, insightID); err != nil {
 		if errors.Is(err, feed.ErrNotFound) {
 			return Thread{}, false, ErrNotFound
 		}
@@ -94,7 +94,7 @@ func (s *Service) GetOrCreate(ctx context.Context, userID, insightID uuid.UUID, 
 	return thread, created, nil
 }
 
-func (s *Service) ListMessages(ctx context.Context, userID, threadID uuid.UUID, cursorText string, limit int, roles []string) (MessagePage, error) {
+func (s *Service) ListMessages(ctx context.Context, userID, threadID uuid.UUID, cursorText string, limit int) (MessagePage, error) {
 	if limit < 1 || limit > MaxLimit {
 		return MessagePage{}, ErrInvalidInput
 	}
@@ -102,7 +102,7 @@ func (s *Service) ListMessages(ctx context.Context, userID, threadID uuid.UUID, 
 	if err != nil {
 		return MessagePage{}, ErrInvalidInput
 	}
-	if _, err := s.authorizeThread(ctx, userID, threadID, roles); err != nil {
+	if _, err := s.authorizeThread(ctx, userID, threadID); err != nil {
 		return MessagePage{}, err
 	}
 	messages, err := s.repo.ListMessages(ctx, threadID, cursor, limit+1)
@@ -118,16 +118,16 @@ func (s *Service) ListMessages(ctx context.Context, userID, threadID uuid.UUID, 
 	return page, nil
 }
 
-func (s *Service) AddMessage(ctx context.Context, userID, threadID uuid.UUID, content string, roles []string) (Exchange, error) {
+func (s *Service) AddMessage(ctx context.Context, userID, threadID uuid.UUID, content string) (Exchange, error) {
 	content = strings.TrimSpace(content)
 	if content == "" || !utf8.ValidString(content) || utf8.RuneCountInString(content) > MaxMessageRunes {
 		return Exchange{}, ErrInvalidInput
 	}
-	thread, err := s.authorizeThread(ctx, userID, threadID, roles)
+	thread, err := s.authorizeThread(ctx, userID, threadID)
 	if err != nil {
 		return Exchange{}, err
 	}
-	insight, err := s.insights.GetForRoles(ctx, userID, thread.InsightID, roles)
+	insight, err := s.insights.Get(ctx, userID, thread.InsightID)
 	if err != nil {
 		if errors.Is(err, feed.ErrNotFound) {
 			return Exchange{}, ErrNotFound
@@ -158,7 +158,7 @@ func (s *Service) AddMessage(ctx context.Context, userID, threadID uuid.UUID, co
 	return exchange, nil
 }
 
-func (s *Service) authorizeThread(ctx context.Context, userID, threadID uuid.UUID, roles []string) (ThreadRecord, error) {
+func (s *Service) authorizeThread(ctx context.Context, userID, threadID uuid.UUID) (ThreadRecord, error) {
 	thread, err := s.repo.GetThreadForUser(ctx, threadID, userID)
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
@@ -166,25 +166,14 @@ func (s *Service) authorizeThread(ctx context.Context, userID, threadID uuid.UUI
 		}
 		return ThreadRecord{}, fmt.Errorf("get thread: %w", err)
 	}
-	if !hasModeratorRole(roles) {
-		allowed, err := s.access.HasAccess(ctx, userID, thread.CompanyID)
-		if err != nil {
-			return ThreadRecord{}, fmt.Errorf("check company access: %w", err)
-		}
-		if !allowed {
-			return ThreadRecord{}, ErrNotFound
-		}
+	allowed, err := s.access.HasAccess(ctx, userID, thread.CompanyID)
+	if err != nil {
+		return ThreadRecord{}, fmt.Errorf("check company access: %w", err)
+	}
+	if !allowed {
+		return ThreadRecord{}, ErrNotFound
 	}
 	return thread, nil
-}
-
-func hasModeratorRole(roles []string) bool {
-	for _, role := range roles {
-		if role == "admin" || role == "service_lawyer" {
-			return true
-		}
-	}
-	return false
 }
 
 type messageCursorPayload struct {

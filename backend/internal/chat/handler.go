@@ -26,7 +26,7 @@ func (h *Handler) RegisterRoutes(r chi.Router) {
 }
 
 func (h *Handler) getOrCreate(w http.ResponseWriter, r *http.Request) {
-	user, ok := auth.UserFromContext(r.Context())
+	userID, ok := auth.UserIDFromContext(r.Context())
 	insightID, err := uuid.Parse(chi.URLParam(r, "insight_id"))
 	if !ok {
 		writeUnauthorized(w)
@@ -36,7 +36,7 @@ func (h *Handler) getOrCreate(w http.ResponseWriter, r *http.Request) {
 		writeServiceError(w, ErrNotFound)
 		return
 	}
-	thread, created, err := h.service.GetOrCreate(r.Context(), user.ID, insightID, user.Roles)
+	thread, created, err := h.service.GetOrCreate(r.Context(), userID, insightID)
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -49,7 +49,7 @@ func (h *Handler) getOrCreate(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) listMessages(w http.ResponseWriter, r *http.Request) {
-	user, ok := auth.UserFromContext(r.Context())
+	userID, ok := auth.UserIDFromContext(r.Context())
 	threadID, err := uuid.Parse(chi.URLParam(r, "chat_id"))
 	if !ok {
 		writeUnauthorized(w)
@@ -67,7 +67,7 @@ func (h *Handler) listMessages(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	page, err := h.service.ListMessages(r.Context(), user.ID, threadID, r.URL.Query().Get("cursor"), limit, user.Roles)
+	page, err := h.service.ListMessages(r.Context(), userID, threadID, r.URL.Query().Get("cursor"), limit)
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -76,7 +76,7 @@ func (h *Handler) listMessages(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) addMessage(w http.ResponseWriter, r *http.Request) {
-	user, ok := auth.UserFromContext(r.Context())
+	userID, ok := auth.UserIDFromContext(r.Context())
 	threadID, err := uuid.Parse(chi.URLParam(r, "chat_id"))
 	if !ok {
 		writeUnauthorized(w)
@@ -93,7 +93,7 @@ func (h *Handler) addMessage(w http.ResponseWriter, r *http.Request) {
 		httpapi.WriteError(w, http.StatusBadRequest, "invalid_json", "Request body must be valid JSON")
 		return
 	}
-	exchange, err := h.service.AddMessage(r.Context(), user.ID, threadID, input.Content, user.Roles)
+	exchange, err := h.service.AddMessage(r.Context(), userID, threadID, input.Content)
 	if err != nil {
 		writeServiceError(w, err)
 		return

@@ -30,9 +30,3 @@ type Page struct {
 	Items      []InsightCard `json:"items"`
 	NextCursor string        `json:"next_cursor,omitempty"`
 }
-
-// HiddenPage — результат ListHidden для модераторского UI.
-type HiddenPage struct {
-	Items      []HiddenInsight `json:"items"`
-	NextCursor string          `json:"next_cursor,omitempty"`
-}

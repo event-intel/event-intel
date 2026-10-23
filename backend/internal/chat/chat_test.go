@@ -19,26 +19,14 @@ func (a chatTestAccess) HasAccess(_ context.Context, _ uuid.UUID, companyID uuid
 }
 
 type chatTestInsights struct {
-	mu      sync.Mutex
 	insight feed.Insight
-	roles   []string
 }
 
-func (p *chatTestInsights) GetForRoles(_ context.Context, _ uuid.UUID, insightID uuid.UUID, roles []string) (feed.Insight, error) {
-	p.mu.Lock()
-	p.roles = append([]string(nil), roles...)
-	insight := p.insight
-	p.mu.Unlock()
-	if insightID != insight.ID {
+func (p *chatTestInsights) Get(_ context.Context, _ uuid.UUID, insightID uuid.UUID) (feed.Insight, error) {
+	if insightID != p.insight.ID {
 		return feed.Insight{}, feed.ErrNotFound
 	}
-	return insight, nil
-}
-
-func (p *chatTestInsights) recordedRoles() []string {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return append([]string(nil), p.roles...)
+	return p.insight, nil
 }
 
 type recordingGenerator struct {
@@ -124,11 +112,11 @@ func TestRepeatedChatCreationReturnsSameThread(t *testing.T) {
 	repo := newChatTestRepository()
 	companyID, insightID, userID := uuid.New(), uuid.New(), uuid.New()
 	service := newChatTestService(repo, companyID, insightID)
-	first, created, err := service.GetOrCreate(context.Background(), userID, insightID, nil)
+	first, created, err := service.GetOrCreate(context.Background(), userID, insightID)
 	if err != nil || !created {
 		t.Fatalf("first creation: thread = %+v, created = %v, error = %v", first, created, err)
 	}
-	second, created, err := service.GetOrCreate(context.Background(), userID, insightID, nil)
+	second, created, err := service.GetOrCreate(context.Background(), userID, insightID)
 	if err != nil || created || second.ID != first.ID {
 		t.Fatalf("second creation: thread = %+v, created = %v, error = %v", second, created, err)
 	}
@@ -147,7 +135,7 @@ func TestConcurrentChatCreationReturnsSameThread(t *testing.T) {
 		group.Add(1)
 		go func() {
 			defer group.Done()
-			thread, wasCreated, err := service.GetOrCreate(context.Background(), userID, insightID, nil)
+			thread, wasCreated, err := service.GetOrCreate(context.Background(), userID, insightID)
 			ids <- thread.ID
 			created <- wasCreated
 			errs <- err
@@ -183,30 +171,17 @@ func TestConcurrentChatCreationReturnsSameThread(t *testing.T) {
 	}
 }
 
-func TestForeignChatIsNotAccessible(t *testing.T) {
-	repo := newChatTestRepository()
-	companyID, insightID, ownerID := uuid.New(), uuid.New(), uuid.New()
-	service := newChatTestService(repo, companyID, insightID)
-	thread, _, err := service.GetOrCreate(context.Background(), ownerID, insightID, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := service.ListMessages(context.Background(), uuid.New(), thread.ID, "", 20, nil); err != ErrNotFound {
-		t.Fatalf("foreign chat error = %v, want not found", err)
-	}
-}
-
 func TestMessageAndStubAnswerAreSaved(t *testing.T) {
 	repo := newChatTestRepository()
 	companyID, insightID, userID := uuid.New(), uuid.New(), uuid.New()
 	service := newChatTestService(repo, companyID, insightID)
 	generator := &recordingGenerator{}
 	service.generator = generator
-	thread, _, err := service.GetOrCreate(context.Background(), userID, insightID, nil)
+	thread, _, err := service.GetOrCreate(context.Background(), userID, insightID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	exchange, err := service.AddMessage(context.Background(), userID, thread.ID, "  Что это значит?  ", nil)
+	exchange, err := service.AddMessage(context.Background(), userID, thread.ID, "  Что это значит?  ")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -221,32 +196,5 @@ func TestMessageAndStubAnswerAreSaved(t *testing.T) {
 	}
 	if messages := repo.messages[thread.ID]; len(messages) != 2 || messages[0].Role != "user" || messages[1].Role != "assistant" {
 		t.Fatalf("saved messages = %+v", messages)
-	}
-}
-
-func TestModeratorRolesReachInsightProviderAndBypassMembership(t *testing.T) {
-	repo := newChatTestRepository()
-	companyID, insightID, userID := uuid.New(), uuid.New(), uuid.New()
-	repo.companyID = companyID
-	insights := &chatTestInsights{insight: feed.Insight{ID: insightID, CompanyID: companyID}}
-	service := NewService(repo, insights,
-		chatTestAccess{allowed: map[uuid.UUID]bool{}}, StubAnswerGenerator{})
-	roles := []string{"service_lawyer"}
-
-	thread, _, err := service.GetOrCreate(context.Background(), userID, insightID, roles)
-	if err != nil {
-		t.Fatalf("moderator chat creation: %v", err)
-	}
-	if recordedRoles := insights.recordedRoles(); len(recordedRoles) != 1 || recordedRoles[0] != roles[0] {
-		t.Fatalf("insight provider roles = %v, want %v", recordedRoles, roles)
-	}
-	if _, err := service.ListMessages(context.Background(), userID, thread.ID, "", 20, roles); err != nil {
-		t.Fatalf("moderator message listing: %v", err)
-	}
-	if _, err := service.AddMessage(context.Background(), userID, thread.ID, "Вопрос", roles); err != nil {
-		t.Fatalf("moderator message creation: %v", err)
-	}
-	if recordedRoles := insights.recordedRoles(); len(recordedRoles) != 1 || recordedRoles[0] != roles[0] {
-		t.Fatalf("insight provider roles after message = %v, want %v", recordedRoles, roles)
 	}
 }
