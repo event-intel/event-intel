@@ -40,10 +40,10 @@ func SeedSQLite(db *gorm.DB) error {
 		for _, fixture := range demodata.Users() {
 			companies := make([]Company, 0, len(fixture.Companies))
 			for _, fixtureCompany := range fixture.Companies {
-				company := Company{ID: fixtureCompany.StubID, MainServiceID: fixtureCompany.ID, Name: fixtureCompany.Name}
+				company := Company{ID: fixtureCompany.StubID, SyntheticU: fixtureCompany.SyntheticU, Name: fixtureCompany.Name}
 				if err := tx.Clauses(clause.OnConflict{
 					Columns:   []clause.Column{{Name: "id"}},
-					DoUpdates: clause.AssignmentColumns([]string{"main_service_id", "name"}),
+					DoUpdates: clause.AssignmentColumns([]string{"synthetic_u", "name"}),
 				}).Create(&company).Error; err != nil {
 					return fmt.Errorf("seed auth stub company %d: %w", company.ID, err)
 				}

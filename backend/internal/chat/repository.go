@@ -10,22 +10,14 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-type MessageCursor struct {
-	CreatedAt time.Time
-	ID        uuid.UUID
-}
-
 type ThreadRecord struct {
 	Thread
-	CompanyID uuid.UUID
+	CompanyID string
 }
 
 type Repository interface {
 	GetOrCreateThread(context.Context, uuid.UUID, uuid.UUID, uuid.UUID, time.Time) (Thread, bool, error)
 	GetThreadForUser(context.Context, uuid.UUID, uuid.UUID) (ThreadRecord, error)
-	ListMessages(context.Context, uuid.UUID, *MessageCursor, int) ([]Message, error)
-	ListAllMessages(context.Context, uuid.UUID) ([]Message, error)
-	AddExchange(context.Context, Exchange) error
 }
 
 type PostgresRepository struct {
@@ -60,64 +52,4 @@ func (r *PostgresRepository) GetThreadForUser(ctx context.Context, threadID, use
 		return ThreadRecord{}, ErrNotFound
 	}
 	return thread, err
-}
-
-func (r *PostgresRepository) ListMessages(ctx context.Context, threadID uuid.UUID, cursor *MessageCursor, limit int) ([]Message, error) {
-	query := `
-		SELECT id, thread_id, role, content, created_at
-		FROM chat_messages WHERE thread_id = $1`
-	args := []any{threadID}
-	if cursor != nil {
-		query += ` AND (created_at, id) > ($2, $3)`
-		args = append(args, cursor.CreatedAt, cursor.ID)
-	}
-	if cursor == nil {
-		query += ` ORDER BY created_at, id LIMIT $2`
-	} else {
-		query += ` ORDER BY created_at, id LIMIT $4`
-	}
-	args = append(args, limit)
-	return r.queryMessages(ctx, query, args...)
-}
-
-func (r *PostgresRepository) ListAllMessages(ctx context.Context, threadID uuid.UUID) ([]Message, error) {
-	return r.queryMessages(ctx, `
-		SELECT id, thread_id, role, content, created_at
-		FROM chat_messages WHERE thread_id = $1
-		ORDER BY created_at, id`, threadID)
-}
-
-func (r *PostgresRepository) queryMessages(ctx context.Context, query string, args ...any) ([]Message, error) {
-	rows, err := r.pool.Query(ctx, query, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	messages := make([]Message, 0)
-	for rows.Next() {
-		var message Message
-		if err := rows.Scan(&message.ID, &message.ThreadID, &message.Role, &message.Content, &message.CreatedAt); err != nil {
-			return nil, err
-		}
-		messages = append(messages, message)
-	}
-	return messages, rows.Err()
-}
-
-func (r *PostgresRepository) AddExchange(ctx context.Context, exchange Exchange) error {
-	tx, err := r.pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(ctx)
-	for _, message := range []Message{exchange.User, exchange.Assistant} {
-		if _, err := tx.Exec(ctx, `
-			INSERT INTO chat_messages (id, thread_id, role, content, created_at)
-			VALUES ($1, $2, $3, $4, $5)`,
-			message.ID, message.ThreadID, message.Role, message.Content, message.CreatedAt,
-		); err != nil {
-			return err
-		}
-	}
-	return tx.Commit(ctx)
 }

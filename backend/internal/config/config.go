@@ -8,7 +8,8 @@ import (
 type Config struct {
 	DatabaseURL     string
 	HTTPAddr        string
-	AnswerGenerator string
+	MLGRPCAddr      string
+	CompanyGRPCAddr string
 }
 
 func Load() (Config, error) {
@@ -21,17 +22,19 @@ func Load() (Config, error) {
 	if addr == "" {
 		addr = ":8080"
 	}
-	answerGenerator := os.Getenv("ANSWER_GENERATOR")
-	if answerGenerator == "" {
-		answerGenerator = "stub"
+	mlGRPCAddr := os.Getenv("ML_GRPC_ADDR")
+	if mlGRPCAddr == "" {
+		return Config{}, fmt.Errorf("ML_GRPC_ADDR is required")
 	}
-	if answerGenerator != "stub" {
-		return Config{}, fmt.Errorf("ANSWER_GENERATOR must be stub")
+	companyGRPCAddr := os.Getenv("COMPANY_GRPC_ADDR")
+	if companyGRPCAddr == "" {
+		companyGRPCAddr = ":50052"
 	}
 
 	return Config{
 		DatabaseURL:     databaseURL,
 		HTTPAddr:        addr,
-		AnswerGenerator: answerGenerator,
+		MLGRPCAddr:      mlGRPCAddr,
+		CompanyGRPCAddr: companyGRPCAddr,
 	}, nil
 }

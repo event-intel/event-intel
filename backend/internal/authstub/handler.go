@@ -11,7 +11,6 @@ import (
 	"github.com/event-intel/event-intel/backend/internal/auth"
 	"github.com/event-intel/event-intel/backend/internal/httpapi"
 	"github.com/go-chi/chi/v5"
-	"github.com/google/uuid"
 	"golang.org/x/crypto/bcrypt"
 	"gorm.io/gorm"
 )
@@ -104,7 +103,7 @@ func (h *Handler) company(w http.ResponseWriter, r *http.Request) {
 		httpapi.WriteError(w, http.StatusNotFound, "not_found", "Company not found")
 		return
 	}
-	redirectURL, err := h.redirectURL(company.MainServiceID, r.Header.Get("Authorization"))
+	redirectURL, err := h.redirectURL(company.SyntheticU, r.Header.Get("Authorization"))
 	if err != nil {
 		httpapi.WriteError(w, http.StatusInternalServerError, "internal_error", "Could not build redirect URL")
 		return
@@ -112,13 +111,13 @@ func (h *Handler) company(w http.ResponseWriter, r *http.Request) {
 	httpapi.WriteJSON(w, http.StatusOK, redirectResponse{ID: company.ID, Name: company.Name, RedirectURL: redirectURL})
 }
 
-func (h *Handler) redirectURL(companyID uuid.UUID, authorization string) (string, error) {
+func (h *Handler) redirectURL(companyID string, authorization string) (string, error) {
 	target, err := url.Parse(h.mainServiceURL)
 	if err != nil || target.Scheme == "" || target.Host == "" {
 		return "", fmt.Errorf("invalid main service URL")
 	}
 	query := target.Query()
-	query.Set("company_id", companyID.String())
+	query.Set("company_id", companyID)
 	query.Set("token", strings.TrimSpace(strings.TrimPrefix(authorization, "Bearer ")))
 	target.RawQuery = query.Encode()
 	return target.String(), nil

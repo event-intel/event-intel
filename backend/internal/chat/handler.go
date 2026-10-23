@@ -112,6 +112,8 @@ func writeServiceError(w http.ResponseWriter, err error) {
 	case errors.Is(err, ErrInvalidInput):
 		httpapi.WriteError(w, http.StatusBadRequest, "invalid_input", "Request input is invalid")
 	default:
-		httpapi.WriteError(w, http.StatusInternalServerError, "internal_error", "An internal error occurred")
+		if !httpapi.WriteGRPCError(w, err) {
+			httpapi.WriteError(w, http.StatusInternalServerError, "internal_error", "An internal error occurred")
+		}
 	}
 }

@@ -9,21 +9,21 @@ import (
 
 type Insight struct {
 	ID          uuid.UUID       `json:"id"`
-	CompanyID   uuid.UUID       `json:"company_id"`
+	CompanyID   string          `json:"company_id"`
+	MLInsightID string          `json:"-"`
+	DocumentID  string          `json:"document_id"`
 	Title       string          `json:"title"`
 	Summary     string          `json:"summary"`
 	Analysis    json.RawMessage `json:"analysis"`
 	Sources     json.RawMessage `json:"sources"`
-	PublishedAt time.Time       `json:"published_at"`
 	CreatedAt   time.Time       `json:"created_at"`
 }
 
 type InsightCard struct {
-	ID          uuid.UUID `json:"id"`
-	CompanyID   uuid.UUID `json:"company_id"`
-	Title       string    `json:"title"`
-	Summary     string    `json:"summary"`
-	PublishedAt time.Time `json:"published_at"`
+	ID        uuid.UUID `json:"id"`
+	CompanyID string    `json:"company_id"`
+	Title     string    `json:"title"`
+	Summary   string    `json:"summary"`
 }
 
 type Page struct {

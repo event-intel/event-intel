@@ -30,12 +30,13 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 		httpapi.WriteError(w, http.StatusUnauthorized, "unauthorized", "Bearer token required")
 		return
 	}
-	companyID, err := uuid.Parse(chi.URLParam(r, "company_id"))
-	if err != nil {
+	companyID := chi.URLParam(r, "company_id")
+	if companyID == "" {
 		httpapi.WriteError(w, http.StatusNotFound, "not_found", "Resource not found")
 		return
 	}
 	limit := DefaultLimit
+	var err error
 	if value := r.URL.Query().Get("limit"); value != "" {
 		limit, err = strconv.Atoi(value)
 		if err != nil {
@@ -43,7 +44,7 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	page, err := h.service.List(r.Context(), userID, companyID, r.URL.Query().Get("cursor"), limit)
+	page, err := h.service.List(r.Context(), userID, companyID, r.URL.Query().Get("q"), r.URL.Query().Get("cursor"), limit)
 	handleResult(w, page, err)
 }
 
@@ -69,7 +70,9 @@ func handleResult(w http.ResponseWriter, result any, err error) {
 	case errors.Is(err, ErrInvalidInput):
 		httpapi.WriteError(w, http.StatusBadRequest, "invalid_input", "Pagination parameters are invalid")
 	case err != nil:
-		httpapi.WriteError(w, http.StatusInternalServerError, "internal_error", "An internal error occurred")
+		if !httpapi.WriteGRPCError(w, err) {
+			httpapi.WriteError(w, http.StatusInternalServerError, "internal_error", "An internal error occurred")
+		}
 	default:
 		httpapi.WriteJSON(w, http.StatusOK, result)
 	}

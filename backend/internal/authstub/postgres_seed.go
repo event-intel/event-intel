@@ -23,13 +23,8 @@ func SeedMainServiceData(ctx context.Context, pool *pgxpool.Pool) error {
 		}
 		for _, company := range fixture.Companies {
 			if _, err := tx.Exec(ctx, `
-				INSERT INTO companies (id, name) VALUES ($1, $2)
-				ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name`, company.ID, company.Name); err != nil {
-				return fmt.Errorf("seed main-service company %s: %w", company.Name, err)
-			}
-			if _, err := tx.Exec(ctx, `
 				INSERT INTO company_memberships (user_id, company_id) VALUES ($1, $2)
-				ON CONFLICT DO NOTHING`, fixture.ID, company.ID); err != nil {
+				ON CONFLICT DO NOTHING`, fixture.ID, company.SyntheticU); err != nil {
 				return fmt.Errorf("grant %s access to %s: %w", fixture.Email, company.Name, err)
 			}
 		}

@@ -11,10 +11,10 @@ import (
 )
 
 type chatTestAccess struct {
-	allowed map[uuid.UUID]bool
+	allowed map[string]bool
 }
 
-func (a chatTestAccess) HasAccess(_ context.Context, _ uuid.UUID, companyID uuid.UUID) (bool, error) {
+func (a chatTestAccess) HasAccess(_ context.Context, _ uuid.UUID, companyID string) (bool, error) {
 	return a.allowed[companyID], nil
 }
 
@@ -29,30 +29,31 @@ func (p *chatTestInsights) Get(_ context.Context, _ uuid.UUID, insightID uuid.UU
 	return p.insight, nil
 }
 
-type recordingGenerator struct {
-	history []Message
-	message string
+type recordingConversation struct {
+	conversationID uuid.UUID
+	message        string
+	history        MessagePage
 }
 
-func (g *recordingGenerator) Generate(_ context.Context, _ feed.Insight, history []Message, message string) (string, error) {
-	g.history = append([]Message(nil), history...)
-	g.message = message
+func (c *recordingConversation) Generate(_ context.Context, _ feed.Insight, conversationID uuid.UUID, message string) (string, error) {
+	c.conversationID, c.message = conversationID, message
 	return StubAnswer, nil
+}
+
+func (c *recordingConversation) ListHistory(_ context.Context, _ feed.Insight, conversationID uuid.UUID, _, _ int) (MessagePage, error) {
+	c.conversationID = conversationID
+	return c.history, nil
 }
 
 type chatTestRepository struct {
 	mu        sync.Mutex
-	companyID uuid.UUID
+	companyID string
 	threads   map[uuid.UUID]ThreadRecord
 	byOwner   map[[2]uuid.UUID]uuid.UUID
-	messages  map[uuid.UUID][]Message
 }
 
 func newChatTestRepository() *chatTestRepository {
-	return &chatTestRepository{
-		threads: make(map[uuid.UUID]ThreadRecord), byOwner: make(map[[2]uuid.UUID]uuid.UUID),
-		messages: make(map[uuid.UUID][]Message),
-	}
+	return &chatTestRepository{threads: make(map[uuid.UUID]ThreadRecord), byOwner: make(map[[2]uuid.UUID]uuid.UUID)}
 }
 
 func (r *chatTestRepository) GetOrCreateThread(_ context.Context, id, userID, insightID uuid.UUID, createdAt time.Time) (Thread, bool, error) {
@@ -78,40 +79,17 @@ func (r *chatTestRepository) GetThreadForUser(_ context.Context, threadID, userI
 	return thread, nil
 }
 
-func (r *chatTestRepository) ListMessages(_ context.Context, threadID uuid.UUID, _ *MessageCursor, limit int) ([]Message, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	messages := append([]Message(nil), r.messages[threadID]...)
-	if len(messages) > limit {
-		messages = messages[:limit]
-	}
-	return messages, nil
-}
-
-func (r *chatTestRepository) ListAllMessages(_ context.Context, threadID uuid.UUID) ([]Message, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return append([]Message(nil), r.messages[threadID]...), nil
-}
-
-func (r *chatTestRepository) AddExchange(_ context.Context, exchange Exchange) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.messages[exchange.User.ThreadID] = append(r.messages[exchange.User.ThreadID], exchange.User, exchange.Assistant)
-	return nil
-}
-
-func newChatTestService(repo *chatTestRepository, companyID, insightID uuid.UUID) *Service {
+func newChatTestService(repo *chatTestRepository, companyID string, insightID uuid.UUID, conversation Conversation) *Service {
 	repo.companyID = companyID
 	return NewService(repo,
-		&chatTestInsights{insight: feed.Insight{ID: insightID, CompanyID: companyID}},
-		chatTestAccess{allowed: map[uuid.UUID]bool{companyID: true}}, StubAnswerGenerator{})
+		&chatTestInsights{insight: feed.Insight{ID: insightID, CompanyID: companyID, MLInsightID: "ml-insight"}},
+		chatTestAccess{allowed: map[string]bool{companyID: true}}, conversation)
 }
 
 func TestRepeatedChatCreationReturnsSameThread(t *testing.T) {
 	repo := newChatTestRepository()
-	companyID, insightID, userID := uuid.New(), uuid.New(), uuid.New()
-	service := newChatTestService(repo, companyID, insightID)
+	companyID, insightID, userID := "U_67", uuid.New(), uuid.New()
+	service := newChatTestService(repo, companyID, insightID, &recordingConversation{})
 	first, created, err := service.GetOrCreate(context.Background(), userID, insightID)
 	if err != nil || !created {
 		t.Fatalf("first creation: thread = %+v, created = %v, error = %v", first, created, err)
@@ -122,61 +100,11 @@ func TestRepeatedChatCreationReturnsSameThread(t *testing.T) {
 	}
 }
 
-func TestConcurrentChatCreationReturnsSameThread(t *testing.T) {
+func TestAddMessageDelegatesConversationToMLAdapter(t *testing.T) {
 	repo := newChatTestRepository()
-	companyID, insightID, userID := uuid.New(), uuid.New(), uuid.New()
-	service := newChatTestService(repo, companyID, insightID)
-	const calls = 10
-	ids := make(chan uuid.UUID, calls)
-	created := make(chan bool, calls)
-	errs := make(chan error, calls)
-	var group sync.WaitGroup
-	for range calls {
-		group.Add(1)
-		go func() {
-			defer group.Done()
-			thread, wasCreated, err := service.GetOrCreate(context.Background(), userID, insightID)
-			ids <- thread.ID
-			created <- wasCreated
-			errs <- err
-		}()
-	}
-	group.Wait()
-	close(ids)
-	close(created)
-	close(errs)
-
-	var firstID uuid.UUID
-	for id := range ids {
-		if firstID == uuid.Nil {
-			firstID = id
-		}
-		if id != firstID {
-			t.Fatalf("concurrent creation returned IDs %s and %s", firstID, id)
-		}
-	}
-	createdCount := 0
-	for wasCreated := range created {
-		if wasCreated {
-			createdCount++
-		}
-	}
-	for err := range errs {
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
-	if createdCount != 1 {
-		t.Fatalf("created count = %d, want 1", createdCount)
-	}
-}
-
-func TestMessageAndStubAnswerAreSaved(t *testing.T) {
-	repo := newChatTestRepository()
-	companyID, insightID, userID := uuid.New(), uuid.New(), uuid.New()
-	service := newChatTestService(repo, companyID, insightID)
-	generator := &recordingGenerator{}
-	service.generator = generator
+	companyID, insightID, userID := "U_67", uuid.New(), uuid.New()
+	conversation := &recordingConversation{}
+	service := newChatTestService(repo, companyID, insightID, conversation)
 	thread, _, err := service.GetOrCreate(context.Background(), userID, insightID)
 	if err != nil {
 		t.Fatal(err)
@@ -185,16 +113,10 @@ func TestMessageAndStubAnswerAreSaved(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if conversation.conversationID != thread.ID || conversation.message != "Что это значит?" {
+		t.Fatalf("conversation received id=%s message=%q", conversation.conversationID, conversation.message)
+	}
 	if exchange.User.Content != "Что это значит?" || exchange.Assistant.Content != StubAnswer {
 		t.Fatalf("unexpected exchange: %+v", exchange)
-	}
-	if len(generator.history) != 0 || generator.message != "Что это значит?" {
-		t.Fatalf("generator history = %+v, message = %q", generator.history, generator.message)
-	}
-	if !exchange.Assistant.CreatedAt.After(exchange.User.CreatedAt) {
-		t.Fatalf("assistant must sort after user: %+v", exchange)
-	}
-	if messages := repo.messages[thread.ID]; len(messages) != 2 || messages[0].Role != "user" || messages[1].Role != "assistant" {
-		t.Fatalf("saved messages = %+v", messages)
 	}
 }

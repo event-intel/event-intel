@@ -39,7 +39,7 @@ func TestLoginReturnsJWTAndAssignedCompanies(t *testing.T) {
 	if result.Token == "" || len(result.Companies) != 2 {
 		t.Fatalf("login response = %+v", result)
 	}
-	if result.Companies[0].ID != 1 || result.Companies[0].Name != "ООО Ромашка" || result.Companies[1].ID != 2 {
+	if result.Companies[0].ID != 1 || result.Companies[0].Name != "ИП Компания 1" || result.Companies[1].ID != 2 {
 		t.Fatalf("companies = %+v", result.Companies)
 	}
 	claims, err := auth.ParseToken(result.Token)
@@ -99,7 +99,7 @@ func TestCompanyEndpointRequiresJWTAndBuildsMappedRedirect(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.ID != 1 || result.Name != "ООО Ромашка" || redirect.Query().Get("company_id") != fixture.Companies[0].ID.String() || redirect.Query().Get("token") != token {
+	if result.ID != 1 || result.Name != "ИП Компания 1" || redirect.Query().Get("company_id") != fixture.Companies[0].SyntheticU || redirect.Query().Get("token") != token {
 		t.Fatalf("redirect response = %+v", result)
 	}
 

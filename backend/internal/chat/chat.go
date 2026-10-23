@@ -50,14 +50,19 @@ type Exchange struct {
 	Assistant Message `json:"assistant"`
 }
 
-type AnswerGenerator interface {
-	Generate(context.Context, feed.Insight, []Message, string) (string, error)
+type Conversation interface {
+	Generate(context.Context, feed.Insight, uuid.UUID, string) (string, error)
+	ListHistory(context.Context, feed.Insight, uuid.UUID, int, int) (MessagePage, error)
 }
 
 type StubAnswerGenerator struct{}
 
-func (StubAnswerGenerator) Generate(context.Context, feed.Insight, []Message, string) (string, error) {
+func (StubAnswerGenerator) Generate(context.Context, feed.Insight, uuid.UUID, string) (string, error) {
 	return StubAnswer, nil
+}
+
+func (StubAnswerGenerator) ListHistory(context.Context, feed.Insight, uuid.UUID, int, int) (MessagePage, error) {
+	return MessagePage{Items: []Message{}}, nil
 }
 
 type InsightProvider interface {
@@ -65,19 +70,19 @@ type InsightProvider interface {
 }
 
 type CompanyAccess interface {
-	HasAccess(context.Context, uuid.UUID, uuid.UUID) (bool, error)
+	HasAccess(context.Context, uuid.UUID, string) (bool, error)
 }
 
 type Service struct {
-	repo      Repository
-	insights  InsightProvider
-	access    CompanyAccess
-	generator AnswerGenerator
-	now       func() time.Time
+	repo         Repository
+	insights     InsightProvider
+	access       CompanyAccess
+	conversation Conversation
+	now          func() time.Time
 }
 
-func NewService(repo Repository, insights InsightProvider, access CompanyAccess, generator AnswerGenerator) *Service {
-	return &Service{repo: repo, insights: insights, access: access, generator: generator, now: time.Now}
+func NewService(repo Repository, insights InsightProvider, access CompanyAccess, conversation Conversation) *Service {
+	return &Service{repo: repo, insights: insights, access: access, conversation: conversation, now: time.Now}
 }
 
 func (s *Service) GetOrCreate(ctx context.Context, userID, insightID uuid.UUID) (Thread, bool, error) {
@@ -102,18 +107,17 @@ func (s *Service) ListMessages(ctx context.Context, userID, threadID uuid.UUID, 
 	if err != nil {
 		return MessagePage{}, ErrInvalidInput
 	}
-	if _, err := s.authorizeThread(ctx, userID, threadID); err != nil {
+	thread, err := s.authorizeThread(ctx, userID, threadID)
+	if err != nil {
 		return MessagePage{}, err
 	}
-	messages, err := s.repo.ListMessages(ctx, threadID, cursor, limit+1)
+	insight, err := s.insights.Get(ctx, userID, thread.InsightID)
 	if err != nil {
-		return MessagePage{}, fmt.Errorf("list messages: %w", err)
+		return MessagePage{}, fmt.Errorf("load chat insight: %w", err)
 	}
-	page := MessagePage{Items: messages}
-	if len(messages) > limit {
-		page.Items = messages[:limit]
-		last := page.Items[len(page.Items)-1]
-		page.NextCursor = encodeMessageCursor(MessageCursor{CreatedAt: last.CreatedAt, ID: last.ID})
+	page, err := s.conversation.ListHistory(ctx, insight, threadID, cursor.Offset, limit)
+	if err != nil {
+		return MessagePage{}, fmt.Errorf("list ML chat history: %w", err)
 	}
 	return page, nil
 }
@@ -134,11 +138,7 @@ func (s *Service) AddMessage(ctx context.Context, userID, threadID uuid.UUID, co
 		}
 		return Exchange{}, fmt.Errorf("load insight: %w", err)
 	}
-	history, err := s.repo.ListAllMessages(ctx, threadID)
-	if err != nil {
-		return Exchange{}, fmt.Errorf("load chat history: %w", err)
-	}
-	answer, err := s.generator.Generate(ctx, insight, history, content)
+	answer, err := s.conversation.Generate(ctx, insight, threadID, content)
 	if err != nil {
 		return Exchange{}, fmt.Errorf("generate answer: %w", err)
 	}
@@ -147,15 +147,10 @@ func (s *Service) AddMessage(ctx context.Context, userID, threadID uuid.UUID, co
 		return Exchange{}, fmt.Errorf("generate answer: invalid generator output")
 	}
 	now := s.now().UTC()
-	exchange := Exchange{
+	return Exchange{
 		User:      Message{ID: uuid.New(), ThreadID: threadID, Role: "user", Content: content, CreatedAt: now},
 		Assistant: Message{ID: uuid.New(), ThreadID: threadID, Role: "assistant", Content: answer, CreatedAt: now.Add(time.Microsecond)},
-	}
-	// Generation happens before this atomic write; a future network generator must remain outside the DB transaction.
-	if err := s.repo.AddExchange(ctx, exchange); err != nil {
-		return Exchange{}, fmt.Errorf("save chat exchange: %w", err)
-	}
-	return exchange, nil
+	}, nil
 }
 
 func (s *Service) authorizeThread(ctx context.Context, userID, threadID uuid.UUID) (ThreadRecord, error) {
@@ -176,27 +171,26 @@ func (s *Service) authorizeThread(ctx context.Context, userID, threadID uuid.UUI
 	return thread, nil
 }
 
-type messageCursorPayload struct {
-	CreatedAt time.Time `json:"created_at"`
-	ID        uuid.UUID `json:"id"`
+type messageCursor struct {
+	Offset int `json:"offset"`
 }
 
-func encodeMessageCursor(cursor MessageCursor) string {
-	data, _ := json.Marshal(messageCursorPayload{CreatedAt: cursor.CreatedAt, ID: cursor.ID})
+func encodeMessageCursor(offset int) string {
+	data, _ := json.Marshal(messageCursor{Offset: offset})
 	return base64.RawURLEncoding.EncodeToString(data)
 }
 
-func decodeMessageCursor(value string) (*MessageCursor, error) {
+func decodeMessageCursor(value string) (*messageCursor, error) {
 	if value == "" {
-		return nil, nil
+		return &messageCursor{}, nil
 	}
 	data, err := base64.RawURLEncoding.DecodeString(value)
 	if err != nil {
 		return nil, err
 	}
-	var payload messageCursorPayload
-	if err := json.Unmarshal(data, &payload); err != nil || payload.CreatedAt.IsZero() || payload.ID == uuid.Nil {
+	var cursor messageCursor
+	if err := json.Unmarshal(data, &cursor); err != nil || cursor.Offset < 0 {
 		return nil, errors.New("invalid cursor")
 	}
-	return &MessageCursor{CreatedAt: payload.CreatedAt, ID: payload.ID}, nil
+	return &cursor, nil
 }

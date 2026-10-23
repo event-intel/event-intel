@@ -2,79 +2,81 @@ package feed
 
 import (
 	"context"
-	"sort"
 	"testing"
-	"time"
 
+	agentpb "github.com/event-intel/event-intel/backend/internal/mlclient/pb"
 	"github.com/google/uuid"
 )
 
 type testAccess struct {
-	allowed map[uuid.UUID]bool
+	allowed map[string]bool
 }
 
-func (a testAccess) HasAccess(_ context.Context, _ uuid.UUID, companyID uuid.UUID) (bool, error) {
+func (a testAccess) HasAccess(_ context.Context, _ uuid.UUID, companyID string) (bool, error) {
 	return a.allowed[companyID], nil
 }
 
 type testRepository struct {
-	items map[uuid.UUID][]InsightCard
+	items map[uuid.UUID]Insight
 }
 
-func (r testRepository) ListByCompany(_ context.Context, companyID uuid.UUID, cursor *Cursor, limit int) ([]InsightCard, error) {
-	items := append([]InsightCard(nil), r.items[companyID]...)
-	sort.Slice(items, func(i, j int) bool {
-		if items[i].PublishedAt.Equal(items[j].PublishedAt) {
-			return items[i].ID.String() > items[j].ID.String()
-		}
-		return items[i].PublishedAt.After(items[j].PublishedAt)
-	})
-	filtered := make([]InsightCard, 0, len(items))
-	for _, item := range items {
-		if cursor != nil && !item.PublishedAt.Before(cursor.PublishedAt) &&
-			!(item.PublishedAt.Equal(cursor.PublishedAt) && item.ID.String() < cursor.ID.String()) {
-			continue
-		}
-		filtered = append(filtered, item)
+func (r *testRepository) Get(_ context.Context, insightID uuid.UUID) (Insight, error) {
+	insight, ok := r.items[insightID]
+	if !ok {
+		return Insight{}, ErrNotFound
 	}
-	if len(filtered) > limit {
-		filtered = filtered[:limit]
-	}
-	return filtered, nil
+	return insight, nil
 }
 
-func (r testRepository) Get(_ context.Context, insightID uuid.UUID) (Insight, error) {
-	for _, items := range r.items {
-		for _, item := range items {
-			if item.ID == insightID {
-				return Insight{ID: item.ID, CompanyID: item.CompanyID}, nil
-			}
-		}
-	}
-	return Insight{}, ErrNotFound
+func (r *testRepository) Upsert(_ context.Context, insight Insight) error {
+	r.items[insight.ID] = insight
+	return nil
 }
 
-func TestFeedCursorWithEqualPublishedAt(t *testing.T) {
-	companyID := uuid.New()
-	publishedAt := time.Date(2026, 10, 20, 12, 0, 0, 0, time.UTC)
-	ids := []uuid.UUID{
-		uuid.MustParse("00000000-0000-0000-0000-000000000003"),
-		uuid.MustParse("00000000-0000-0000-0000-000000000002"),
-		uuid.MustParse("00000000-0000-0000-0000-000000000001"),
-	}
-	items := make([]InsightCard, 0, len(ids))
-	for _, id := range ids {
-		items = append(items, InsightCard{ID: id, CompanyID: companyID, PublishedAt: publishedAt})
-	}
-	service := NewService(testRepository{items: map[uuid.UUID][]InsightCard{companyID: items}},
-		testAccess{allowed: map[uuid.UUID]bool{companyID: true}})
+type testMLClient struct {
+	response *agentpb.PersonalizedFeedResponse
+	topN     int32
+	offset   int32
+}
 
-	first, err := service.List(context.Background(), uuid.New(), companyID, "", 2)
-	if err != nil || len(first.Items) != 2 || first.NextCursor == "" {
-		t.Fatalf("first page = %+v, error = %v", first, err)
+func (c *testMLClient) PersonalizedFeed(_ context.Context, _ string, _ string, topN, offset int32) (*agentpb.PersonalizedFeedResponse, error) {
+	c.topN, c.offset = topN, offset
+	return c.response, nil
+}
+
+func TestListUsesMLPaginationAndPersistsInsightIdentity(t *testing.T) {
+	companyID := "U_67"
+	ml := &testMLClient{response: &agentpb.PersonalizedFeedResponse{
+		CompanyId: companyID,
+		Insights: []*agentpb.BusinessInsight{
+			{Id: "ml-1", DocumentId: "doc-1", Title: "First", EventFacts: "Fact 1"},
+			{Id: "ml-2", DocumentId: "doc-2", Title: "Second", EventFacts: "Fact 2"},
+		},
+	}}
+	repo := &testRepository{items: make(map[uuid.UUID]Insight)}
+	service := NewService(repo, testAccess{allowed: map[string]bool{companyID: true}}, ml)
+
+	page, err := service.List(context.Background(), uuid.New(), companyID, "query", "", 1)
+	if err != nil {
+		t.Fatal(err)
 	}
-	second, err := service.List(context.Background(), uuid.New(), companyID, first.NextCursor, 2)
-	if err != nil || len(second.Items) != 1 || second.Items[0].ID != ids[2] {
-		t.Fatalf("second page = %+v, error = %v", second, err)
+	if len(page.Items) != 1 || page.NextCursor == "" {
+		t.Fatalf("page = %+v, want one item and a cursor", page)
+	}
+	if ml.topN != 2 || ml.offset != 0 {
+		t.Fatalf("ML pagination = (%d, %d), want (2, 0)", ml.topN, ml.offset)
+	}
+	stored := repo.items[page.Items[0].ID]
+	if stored.MLInsightID != "ml-1" || stored.DocumentID != "doc-1" {
+		t.Fatalf("stored insight identity = %+v", stored)
+	}
+
+	ml.response.Insights = []*agentpb.BusinessInsight{{Id: "ml-2", DocumentId: "doc-2", Title: "Second", EventFacts: "Fact 2"}}
+	page, err = service.List(context.Background(), uuid.New(), companyID, "query", page.NextCursor, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Items) != 1 || page.NextCursor != "" || ml.offset != 1 {
+		t.Fatalf("second page = %+v, ML offset = %d", page, ml.offset)
 	}
 }

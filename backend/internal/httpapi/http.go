@@ -5,6 +5,9 @@ import (
 	"errors"
 	"io"
 	"net/http"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 const MaxJSONBody = 8 << 10
@@ -30,4 +33,26 @@ func WriteError(w http.ResponseWriter, status int, code, message string) {
 	WriteJSON(w, status, map[string]any{
 		"error": map[string]string{"code": code, "message": message},
 	})
+}
+
+func WriteGRPCError(w http.ResponseWriter, err error) bool {
+	grpcStatus, ok := status.FromError(err)
+	if !ok {
+		return false
+	}
+	switch grpcStatus.Code() {
+	case codes.InvalidArgument:
+		WriteError(w, http.StatusBadRequest, "invalid_input", "ML service rejected the request")
+	case codes.NotFound:
+		WriteError(w, http.StatusNotFound, "not_found", "Resource not found")
+	case codes.ResourceExhausted:
+		WriteError(w, http.StatusTooManyRequests, "rate_limited", "ML service capacity exceeded")
+	case codes.DeadlineExceeded:
+		WriteError(w, http.StatusGatewayTimeout, "ml_timeout", "ML service timed out")
+	case codes.Unavailable:
+		WriteError(w, http.StatusServiceUnavailable, "ml_unavailable", "ML service is unavailable")
+	default:
+		return false
+	}
+	return true
 }

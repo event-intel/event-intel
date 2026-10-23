@@ -3,9 +3,9 @@ package demodata
 import "github.com/google/uuid"
 
 type Company struct {
-	StubID uint
-	ID     uuid.UUID
-	Name   string
+	StubID     uint
+	SyntheticU string
+	Name       string
 }
 
 type User struct {
@@ -18,15 +18,15 @@ type User struct {
 
 func Users() []User {
 	companies := []Company{
-		{StubID: 1, ID: uuid.MustParse("aaaaaaaa-0000-0000-0000-000000000001"), Name: "ООО Ромашка"},
-		{StubID: 2, ID: uuid.MustParse("aaaaaaaa-0000-0000-0000-000000000002"), Name: "ИП Иванов"},
-		{StubID: 3, ID: uuid.MustParse("aaaaaaaa-0000-0000-0000-000000000003"), Name: "АО Технологии"},
-		{StubID: 4, ID: uuid.MustParse("aaaaaaaa-0000-0000-0000-000000000004"), Name: "ООО Север"},
-		{StubID: 5, ID: uuid.MustParse("aaaaaaaa-0000-0000-0000-000000000005"), Name: "ООО Вектор"},
-		{StubID: 6, ID: uuid.MustParse("aaaaaaaa-0000-0000-0000-000000000006"), Name: "ИП Петров"},
-		{StubID: 7, ID: uuid.MustParse("aaaaaaaa-0000-0000-0000-000000000007"), Name: "ООО Орбита"},
-		{StubID: 8, ID: uuid.MustParse("aaaaaaaa-0000-0000-0000-000000000008"), Name: "АО Прогресс"},
-		{StubID: 9, ID: uuid.MustParse("aaaaaaaa-0000-0000-0000-000000000009"), Name: "ООО Маяк"},
+		{StubID: 1, SyntheticU: "U_67", Name: "ИП Компания 1"},
+		{StubID: 2, SyntheticU: "U_76", Name: "ООО Компания 2"},
+		{StubID: 3, SyntheticU: "U_80", Name: "АО Компания 3"},
+		{StubID: 4, SyntheticU: "U_81", Name: "ИП Компания 4"},
+		{StubID: 5, SyntheticU: "U_84", Name: "ООО Компания 5"},
+		{StubID: 6, SyntheticU: "U_87", Name: "АО Компания 6"},
+		{StubID: 7, SyntheticU: "U_91", Name: "ИП Компания 7"},
+		{StubID: 8, SyntheticU: "U_92", Name: "ООО Компания 8"},
+		{StubID: 9, SyntheticU: "U_93", Name: "АО Компания 9"},
 	}
 	return []User{
 		{StubID: 1, ID: uuid.MustParse("33333333-3333-3333-3333-333333333333"), Email: "user1@test.com", Password: "pass1", Companies: []Company{companies[0], companies[1]}},

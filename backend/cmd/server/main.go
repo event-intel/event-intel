@@ -16,6 +16,7 @@ import (
 	"github.com/event-intel/event-intel/backend/internal/config"
 	"github.com/event-intel/event-intel/backend/internal/feed"
 	"github.com/event-intel/event-intel/backend/internal/httpapi"
+	"github.com/event-intel/event-intel/backend/internal/mlclient"
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -33,17 +34,22 @@ func main() {
 	if err := pool.Ping(context.Background()); err != nil {
 		log.Fatal("ping database: ", err)
 	}
+	mlClient, err := mlclient.NewClient(cfg.MLGRPCAddr)
+	if err != nil {
+		log.Fatal("connect ML client: ", err)
+	}
+	defer mlClient.Close()
+	companyGRPC := companies.NewCompanyGRPCServer(pool, cfg.CompanyGRPCAddr)
+	if err := companyGRPC.Start(); err != nil {
+		log.Fatal("start company gRPC service: ", err)
+	}
+	defer companyGRPC.Stop()
 
 	access := companies.NewPostgresAccessChecker(pool)
-	feedService := feed.NewService(feed.NewPostgresRepository(pool), access)
+	feedService := feed.NewService(feed.NewPostgresRepository(pool), access, mlClient)
 	feedHandler := feed.NewHandler(feedService)
 
-	var answerGenerator chat.AnswerGenerator
-	switch cfg.AnswerGenerator {
-	case "stub":
-		answerGenerator = chat.StubAnswerGenerator{}
-	}
-	chatService := chat.NewService(chat.NewPostgresRepository(pool), feedService, access, answerGenerator)
+	chatService := chat.NewService(chat.NewPostgresRepository(pool), feedService, access, chat.NewMLConversation(mlClient))
 	chatHandler := chat.NewHandler(chatService)
 
 	router := chi.NewRouter()

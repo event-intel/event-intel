@@ -61,42 +61,33 @@ Article — публикация; Event — событие, объединяющ
 
 ## Локальный запуск API
 
-Авторизация в проекте сейчас является демонстрационной заглушкой, не production-системой. Запустите PostgreSQL отдельно, примените миграции, затем поднимите основной API и auth-stub:
+Авторизация в проекте сейчас является демонстрационной заглушкой, не production-системой. Для ленты и чата требуется ML `agent.AgentService`, доступный по `ML_GRPC_ADDR` (по умолчанию `host.docker.internal:50051`). Запустите PostgreSQL отдельно, примените миграции, затем поднимите основной API и auth-stub:
 
 ```sh
 docker compose up -d app-db
 migrate -path backend/migrations -database 'postgres://postgres:postgres@localhost:5432/event_intel?sslmode=disable' up
-docker compose up --build -d api auth-stub
+docker compose up --build -d company-seeder auth-stub api
 ```
 
-Основной API слушает `:8080`, auth-stub — `:8081`. Auth-stub использует SQLite (`AUTH_STUB_SQLITE_PATH`) и при запуске создаёт пять тестовых пользователей и компании; он также заполняет их UUID-связи и доступы в PostgreSQL для работы feed/chat. Middleware основного API проверяет Bearer JWT тем же hardcoded secret, что и auth-stub.
+Основной API слушает `:8080`, backend gRPC `company.CompanyService` для ML — `:50052`, auth-stub — `:8081`. Compose сначала импортирует корпоративные профили и связи из трёх CSV в PostgreSQL, затем auth-stub создаёт пять тестовых пользователей и назначает им `synthetic_u` компаний. SQLite хранит только demo-пользователей, bcrypt hashes и соответствие числовых stub IDs к `synthetic_u`. Middleware проверяет Bearer JWT тем же hardcoded secret, что и auth-stub.
 
 Начальные аккаунты (пароль хранится в SQLite только в bcrypt-виде):
 
 | Email | Пароль для demo | Компании |
 | --- | --- | --- |
-| `user1@test.com` | `pass1` | ООО Ромашка, ИП Иванов |
-| `user2@test.com` | `pass2` | АО Технологии |
-| `user3@test.com` | `pass3` | ООО Север, ООО Вектор |
-| `user4@test.com` | `pass4` | ИП Петров, ООО Орбита, АО Прогресс |
-| `user5@test.com` | `pass5` | ООО Маяк |
+| `user1@test.com` | `pass1` | ИП Компания 1, ООО Компания 2 |
+| `user2@test.com` | `pass2` | АО Компания 3 |
+| `user3@test.com` | `pass3` | ИП Компания 4, ООО Компания 5 |
+| `user4@test.com` | `pass4` | АО Компания 6, ИП Компания 7, ООО Компания 8 |
+| `user5@test.com` | `pass5` | АО Компания 9 |
 
-`ANSWER_GENERATOR=stub` включает единственную доступную сейчас реализацию ответов в чате. Она всегда возвращает текст «Демонстрационный ответ: интеграция с ML пока не подключена» и не является аналитикой. Контракт сетевой ML-интеграции пока не реализован.
+Backend обращается к ML по protobuf/gRPC для генерации персональной ленты, отправки сообщений, чтения истории чата и получения execution trace. ML может получать профили и граф связей компаний через `company.CompanyService` backend. Контракты находятся в `proto_from_repo/agent.proto` и `proto_from_repo/company.proto`.
 
 Auth-stub покрыт двумя тестами: вход и JWT, а также доступ к назначенной компании и redirect.
 
 ### Миграции и локальные данные
 
-`000001_users` создаёт демонстрационные профили основного API. `000002_insights_chat` добавляет компании и членство пользователей, инсайты, личные чаты и сообщения. Compose использует новый volume `app-db-data-auth-stub` для чистой схемы.
-
-При старте auth-stub автоматически создаёт demo-профили и их компании в PostgreSQL. Например, `user1@test.com` связан с UUID `aaaaaaaa-0000-0000-0000-000000000001` (ООО Ромашка).
-
-После этого отдельная идемпотентная команда добавляет только явно помеченные демонстрационные инсайты. Она не запускается вместе с API:
-
-```sh
-cd backend
-go run ./cmd/seeder -company-id aaaaaaaa-0000-0000-0000-000000000001
-```
+`000001_users` создаёт демо-профили пользователей. `000002_insights_chat` создаёт профильные таблицы `companies` с primary key `synthetic_u`, `company_person_links`, `b2b_transactions`, memberships, инсайты и чаты, включая стабильный идентификатор инсайта из ML-контракта. Compose использует отдельные volumes `app-db-data-synthetic-u` и `auth-stub-data-csv`. `company-seeder` импортирует ограниченный начальный набор CSV и запускается до API/auth-stub; его можно повторно запустить вручную: `docker compose run --rm company-seeder`.
 
 ### Лента и чаты
 
@@ -116,22 +107,21 @@ curl -fsS -H "Authorization: Bearer $TOKEN" 'http://localhost:8081/companies/1' 
 # Проверить, что основной API принял JWT.
 curl -fsS -H "Authorization: Bearer $TOKEN" 'http://localhost:8080/api/v1/users/me' | jq
 
-# user1@test.com связан с UUID company_id ниже.
-cd backend && go run ./cmd/seeder -company-id aaaaaaaa-0000-0000-0000-000000000001 && cd ..
+# user1@test.com связан с компанией U_67 из CSV.
 curl -fsS -H "Authorization: Bearer $TOKEN" \
-    'http://localhost:8080/api/v1/companies/aaaaaaaa-0000-0000-0000-000000000001/insights?limit=20' | jq
+    'http://localhost:8080/api/v1/companies/U_67/insights?limit=20' | jq
 ```
 
-Неверные credentials возвращают `401`, запрос `/companies/{id}` без JWT — `401`, company другого пользователя — `404`. Токен содержит UUID пользователя из PostgreSQL, а auth-stub выдаёт собственный числовой SQLite ID компании и сопоставляет его с UUID для `redirect_url`.
+Неверные credentials возвращают `401`, запрос `/companies/{id}` без JWT — `401`, company другого пользователя — `404`. В login response у компании свой числовой ID auth-stub; `GET /companies/{id}` возвращает redirect с `company_id=synthetic_u`, который используют лента и чат.
 
-Пагинация использует непрозрачный `next_cursor`, который передаётся следующим запросом как `cursor`. Лента отсортирована по `published_at DESC, id DESC`. История сообщений выдаётся от старых к новым по `created_at ASC, id ASC`; курсор двигается вперёд, после последнего сообщения текущей страницы.
+Пагинация использует непрозрачный `next_cursor`, который передаётся следующим запросом как `cursor`. Для ленты и истории чата backend преобразует курсор в `offset` gRPC-запроса; порядок элементов задаёт ML-сервис.
 
 ## Модель данных
 
 - Пользователь имеет доступ к компаниям через `company_memberships`.
-- Инсайт принадлежит одной компании, а `sources` хранит массив источников; `analysis` хранит структурированный объект.
-- `chat_threads` уникален для пары пользователь-инсайт. Сообщения и чат доступны только владельцу при сохранённом доступе к компании инсайта.
-- Публичного API создания инсайтов нет: записи предназначены для будущей ML-интеграции и локальной seed-команды.
+- Инсайт принадлежит одной компании, `ml_insight_id` сохраняет идентификатор ML, `sources` хранит массив источников, а `analysis` — структурированный ответ ML.
+- `chat_threads` уникален для пары пользователь-инсайт. Историю сообщений хранит и возвращает ML-сервис; backend хранит thread и проверяет доступ пользователя.
+- Публичного API создания инсайтов нет: записи создаются из ответа `GeneratePersonalizedFeed`.
 
 ```mermaid
 erDiagram
@@ -142,23 +132,26 @@ erDiagram
         TIMESTAMPTZ updated_at
     }
     companies {
-        UUID id PK
-        TEXT name
+        VARCHAR synthetic_u PK
+        VARCHAR group_id
+        VARCHAR main_okved_code
+        NUMERIC revenue_company
         TIMESTAMPTZ created_at
     }
     company_memberships {
         UUID user_id PK, FK
-        UUID company_id PK, FK
+        TEXT company_id PK, FK
         TIMESTAMPTZ created_at
     }
     insights {
         UUID id PK
-        UUID company_id FK
+        TEXT company_id FK
+        TEXT ml_insight_id
+        TEXT document_id
         TEXT title
         TEXT summary
         JSONB analysis
         JSONB sources
-        TIMESTAMPTZ published_at
         TIMESTAMPTZ created_at
     }
     chat_threads {
@@ -167,20 +160,11 @@ erDiagram
         UUID insight_id FK
         TIMESTAMPTZ created_at
     }
-    chat_messages {
-        UUID id PK
-        UUID thread_id FK
-        TEXT role
-        TEXT content
-        TIMESTAMPTZ created_at
-    }
-
     users ||--o{ company_memberships : "состоит"
     companies ||--o{ company_memberships : "предоставляет доступ"
     companies ||--o{ insights : "получает"
     users ||--o{ chat_threads : "владеет"
     insights ||--o{ chat_threads : "обсуждается в"
-    chat_threads ||--o{ chat_messages : "содержит"
 ```
 
 ## UML-схемы
@@ -214,13 +198,15 @@ sequenceDiagram
     actor User as Пользователь
     participant API as Go API
     participant DB as PostgreSQL
-    participant Stub as StubAnswerGenerator
+    participant ML as AgentService (gRPC)
 
     alt Просмотр ленты
         User->>API: GET /companies/{id}/insights
-        API->>DB: Проверить доступ и получить инсайты по cursor
-        DB-->>API: Карточки без analysis
-        API-->>User: published_at DESC, id DESC
+        API->>DB: Проверить доступ
+        API->>ML: GeneratePersonalizedFeed(company, query, limit, offset)
+        ML-->>API: BusinessInsight[]
+        API->>DB: Сохранить инсайты и ML IDs
+        API-->>User: Карточки и next_cursor
     else Открытие чата
         User->>API: POST /insights/{id}/chat
         API->>DB: Проверить доступ и получить или создать thread
@@ -228,10 +214,9 @@ sequenceDiagram
         API-->>User: 200 или 201
     else Уточняющий вопрос
         User->>API: POST /chats/{id}/messages
-        API->>DB: Проверить владельца, доступ и загрузить историю
-        API->>Stub: Инсайт, история, новый вопрос
-        Stub-->>API: Демонстрационный ответ
-        API->>DB: Транзакция: user + assistant
+        API->>DB: Проверить владельца и доступ
+        API->>ML: SendChatMessage с ml_insight_id и document_id
+        ML-->>API: Ответ ассистента
         API-->>User: Пара сообщений, 201
     end
 ```

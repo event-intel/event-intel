@@ -8,7 +8,7 @@ import (
 )
 
 type AccessChecker interface {
-	HasAccess(context.Context, uuid.UUID, uuid.UUID) (bool, error)
+	HasAccess(context.Context, uuid.UUID, string) (bool, error)
 }
 
 type PostgresAccessChecker struct {
@@ -19,7 +19,7 @@ func NewPostgresAccessChecker(pool *pgxpool.Pool) *PostgresAccessChecker {
 	return &PostgresAccessChecker{pool: pool}
 }
 
-func (c *PostgresAccessChecker) HasAccess(ctx context.Context, userID, companyID uuid.UUID) (bool, error) {
+func (c *PostgresAccessChecker) HasAccess(ctx context.Context, userID uuid.UUID, companyID string) (bool, error) {
 	var allowed bool
 	err := c.pool.QueryRow(ctx, `
 		SELECT EXISTS (
