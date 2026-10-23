@@ -15,15 +15,16 @@ import (
 )
 
 const (
-	DefaultLimit    = 50
-	MaxLimit        = 100
-	MaxMessageRunes = 4000
-	StubAnswer      = "Демонстрационный ответ: интеграция с ML пока не подключена"
+	DefaultLimit         = 50
+	MaxLimit             = 100
+	MaxMessageRunes      = 4000
+	MaxMessagesPerThread = 20
 )
 
 var (
-	ErrNotFound     = errors.New("not found")
-	ErrInvalidInput = errors.New("invalid input")
+	ErrNotFound            = errors.New("not found")
+	ErrInvalidInput        = errors.New("invalid input")
+	ErrMessageLimitReached = errors.New("message limit reached: max 20 messages per chat thread")
 )
 
 type Thread struct {
@@ -51,18 +52,7 @@ type Exchange struct {
 }
 
 type Conversation interface {
-	Generate(context.Context, feed.Insight, uuid.UUID, string) (string, error)
-	ListHistory(context.Context, feed.Insight, uuid.UUID, int, int) (MessagePage, error)
-}
-
-type StubAnswerGenerator struct{}
-
-func (StubAnswerGenerator) Generate(context.Context, feed.Insight, uuid.UUID, string) (string, error) {
-	return StubAnswer, nil
-}
-
-func (StubAnswerGenerator) ListHistory(context.Context, feed.Insight, uuid.UUID, int, int) (MessagePage, error) {
-	return MessagePage{Items: []Message{}}, nil
+	Generate(ctx context.Context, insight feed.Insight, conversationID uuid.UUID, message string, history []Message) (string, error)
 }
 
 type InsightProvider interface {
@@ -107,17 +97,20 @@ func (s *Service) ListMessages(ctx context.Context, userID, threadID uuid.UUID, 
 	if err != nil {
 		return MessagePage{}, ErrInvalidInput
 	}
-	thread, err := s.authorizeThread(ctx, userID, threadID)
+	_, err = s.authorizeThread(ctx, userID, threadID)
 	if err != nil {
 		return MessagePage{}, err
 	}
-	insight, err := s.insights.Get(ctx, userID, thread.InsightID)
+	items, hasMore, err := s.repo.ListMessages(ctx, threadID, cursor.Offset, limit)
 	if err != nil {
-		return MessagePage{}, fmt.Errorf("load chat insight: %w", err)
+		return MessagePage{}, fmt.Errorf("list chat messages from db: %w", err)
 	}
-	page, err := s.conversation.ListHistory(ctx, insight, threadID, cursor.Offset, limit)
-	if err != nil {
-		return MessagePage{}, fmt.Errorf("list ML chat history: %w", err)
+	if items == nil {
+		items = []Message{}
+	}
+	page := MessagePage{Items: items}
+	if hasMore {
+		page.NextCursor = encodeMessageCursor(cursor.Offset + len(items))
 	}
 	return page, nil
 }
@@ -131,6 +124,15 @@ func (s *Service) AddMessage(ctx context.Context, userID, threadID uuid.UUID, co
 	if err != nil {
 		return Exchange{}, err
 	}
+
+	count, err := s.repo.CountMessages(ctx, threadID)
+	if err != nil {
+		return Exchange{}, fmt.Errorf("count messages: %w", err)
+	}
+	if count >= MaxMessagesPerThread {
+		return Exchange{}, ErrMessageLimitReached
+	}
+
 	insight, err := s.insights.Get(ctx, userID, thread.InsightID)
 	if err != nil {
 		if errors.Is(err, feed.ErrNotFound) {
@@ -138,7 +140,9 @@ func (s *Service) AddMessage(ctx context.Context, userID, threadID uuid.UUID, co
 		}
 		return Exchange{}, fmt.Errorf("load insight: %w", err)
 	}
-	answer, err := s.conversation.Generate(ctx, insight, threadID, content)
+
+	history, _, _ := s.repo.ListMessages(ctx, threadID, 0, 50)
+	answer, err := s.conversation.Generate(ctx, insight, threadID, content, history)
 	if err != nil {
 		return Exchange{}, fmt.Errorf("generate answer: %w", err)
 	}
@@ -147,9 +151,16 @@ func (s *Service) AddMessage(ctx context.Context, userID, threadID uuid.UUID, co
 		return Exchange{}, fmt.Errorf("generate answer: invalid generator output")
 	}
 	now := s.now().UTC()
+	userMsg := Message{ID: uuid.New(), ThreadID: threadID, Role: "user", Content: content, CreatedAt: now}
+	assistantMsg := Message{ID: uuid.New(), ThreadID: threadID, Role: "assistant", Content: answer, CreatedAt: now.Add(time.Microsecond)}
+
+	if err := s.repo.SaveExchange(ctx, userMsg, assistantMsg); err != nil {
+		return Exchange{}, fmt.Errorf("save chat exchange to db: %w", err)
+	}
+
 	return Exchange{
-		User:      Message{ID: uuid.New(), ThreadID: threadID, Role: "user", Content: content, CreatedAt: now},
-		Assistant: Message{ID: uuid.New(), ThreadID: threadID, Role: "assistant", Content: answer, CreatedAt: now.Add(time.Microsecond)},
+		User:      userMsg,
+		Assistant: assistantMsg,
 	}, nil
 }
 

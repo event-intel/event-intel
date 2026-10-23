@@ -56,68 +56,6 @@ class PersonalizedInsightPipeline:
         """Запрашивает профиль компании у Go-бэкенда через gRPC-клиент."""
         return self.company_client.get_company_profile(company_id)
 
-    def fetch_insight_chat_context(
-        self,
-        company_id: str,
-        insight_id: str
-    ) -> Tuple[Dict[str, Any], List[Dict[str, str]]]:
-        """Загружает инсайт и историю диалога, принадлежащие компании."""
-        conn = self.get_connection()
-        if conn is None:
-            raise RuntimeError("Хранилище истории чата недоступно.")
-
-        try:
-            with conn.cursor() as cur:
-                cur.execute(
-                    load_sql("fetch_personalized_insight_for_chat.sql"),
-                    (insight_id, company_id)
-                )
-                row = cur.fetchone()
-                if row is None:
-                    conn.rollback()
-                    raise LookupError("Инсайт не найден для указанной компании.")
-
-                columns = [description[0] for description in cur.description]
-                insight = dict(zip(columns, row))
-
-                cur.execute(load_sql("fetch_insight_chat_history.sql"), (insight_id,))
-                history = [
-                    {"question": question, "answer": answer}
-                    for question, answer in cur.fetchall()
-                ]
-
-            conn.rollback()
-            return insight, history
-        except LookupError:
-            raise
-        except Exception as e:
-            conn.rollback()
-            logger.error(f"Не удалось загрузить контекст чата: {e}")
-            raise RuntimeError("Не удалось загрузить контекст чата.") from e
-
-    def save_insight_chat_exchange(
-        self,
-        insight_id: str,
-        question: str,
-        answer: str
-    ) -> None:
-        """Сохраняет завершенную пару вопрос/ответ для инсайта."""
-        conn = self.get_connection()
-        if conn is None:
-            raise RuntimeError("Хранилище истории чата недоступно.")
-
-        try:
-            with conn.cursor() as cur:
-                cur.execute(
-                    load_sql("insert_insight_chat_message.sql"),
-                    (insight_id, question, answer)
-                )
-            conn.commit()
-        except Exception as e:
-            conn.rollback()
-            logger.error(f"Не удалось сохранить историю чата: {e}")
-            raise RuntimeError("Не удалось сохранить историю чата.") from e
-
     def fetch_bank_reports(self) -> List[Dict[str, Any]]:
         """Загружает актуальные аналитические отчеты Альфа-Банка для синергии ранжирования."""
         conn = self.get_connection()
@@ -199,38 +137,8 @@ class PersonalizedInsightPipeline:
         model_used: str,
         agent_trace_id: str
     ) -> str:
-        """Сохраняет сформированный инсайт в personalized_insights."""
-        conn = self.get_connection()
-        insight_id = str(uuid.uuid4())
-        if conn is None:
-            return insight_id
-        sql = load_sql("insert_personalized_insight.sql")
-        try:
-            with conn.cursor() as cur:
-                cur.execute(sql, (
-                    insight_id,
-                    company_id,
-                    document_id,
-                    insight_data.get("title", "Бизнес-инсайт"),
-                    insight_data.get("event_facts", ""),
-                    insight_data.get("relevance_reason", ""),
-                    insight_data.get("potential_risks", ""),
-                    insight_data.get("potential_opportunities", ""),
-                    insight_data.get("alfa_bank_position", ""),
-                    json.dumps(insight_data.get("recommended_actions", []), ensure_ascii=False),
-                    json.dumps(insight_data.get("bank_product_offers", []), ensure_ascii=False),
-                    json.dumps(insight_data.get("sources_grounding", []), ensure_ascii=False),
-                    relevance_score,
-                    json.dumps(ranking_features, ensure_ascii=False),
-                    model_used,
-                    agent_trace_id
-                ))
-                conn.commit()
-                return insight_id
-        except Exception as e:
-            logger.error(f"Ошибка сохранения инсайта: {e}")
-            conn.rollback()
-            return insight_id
+        """ML не сохраняет инсайты в свою БД, они возвращаются по gRPC и персистятся в Backend DB."""
+        return str(uuid.uuid4())
 
     def run_personalized_feed_generation(
         self,
@@ -277,19 +185,20 @@ class PersonalizedInsightPipeline:
         insights = []
         traces = []
 
-        # Шаг 4: Агентная генерация для Top новостей
-        for idx, doc in enumerate(ranked_docs, start=1):
+        # Шаг 4: Агентная генерация для Top новостей (параллельно через ThreadPoolExecutor)
+        from concurrent.futures import ThreadPoolExecutor
+
+        def _process_one_doc(item):
+            idx, doc = item
             doc_id = doc.get("document_id")
             step_start = time.time()
 
-            # Инструмент: поиск экспертизы Альфа-Банка
             bank_stance = self.bank_retriever.retrieve_relevant_bank_stance(
                 news_title=doc.get("title", ""),
                 news_text=doc.get("raw_text", ""),
                 category=doc.get("category", "")
             )
 
-            # Синтез и самопроверка
             insight_data, tokens, trace_meta = self.reasoner.generate_insight(
                 company_context_str=company_context_str,
                 company_profile=company,
@@ -300,7 +209,6 @@ class PersonalizedInsightPipeline:
 
             step_elapsed = int((time.time() - step_start) * 1000)
 
-            # Сохранение трассировки шага
             trace_id = self.record_trace(
                 company_id=company_id,
                 insight_id=None,
@@ -315,26 +223,21 @@ class PersonalizedInsightPipeline:
                 cited_document_ids=[doc_id]
             )
 
-            # Сохранение готового инсайта
-            insight_id = self.save_insight_to_db(
-                company_id=company_id,
-                document_id=doc_id,
-                insight_data=insight_data,
-                relevance_score=doc.get("relevance_score", 0.0),
-                ranking_features=doc.get("ranking_features", {}),
-                model_used=trace_meta.get("model_used", "alfa-agent"),
-                agent_trace_id=trace_id
-            )
-
+            insight_id = str(uuid.uuid4())
             insight_data["id"] = insight_id
             insight_data["document_id"] = doc_id
             insight_data["relevance_score"] = doc.get("relevance_score")
             insight_data["ranking_features"] = doc.get("ranking_features")
             insight_data["trace_id"] = trace_id
             insight_data["messages"] = []
+            return insight_data, trace_id
 
-            insights.append(insight_data)
-            traces.append(trace_id)
+        if ranked_docs:
+            workers = min(len(ranked_docs), 4)
+            with ThreadPoolExecutor(max_workers=workers) as executor:
+                for ins, tr in executor.map(_process_one_doc, enumerate(ranked_docs, start=1)):
+                    insights.append(ins)
+                    traces.append(tr)
 
         total_elapsed_ms = int((time.time() - start_time) * 1000)
 

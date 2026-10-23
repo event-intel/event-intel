@@ -111,6 +111,8 @@ func writeServiceError(w http.ResponseWriter, err error) {
 		httpapi.WriteError(w, http.StatusNotFound, "not_found", "Resource not found")
 	case errors.Is(err, ErrInvalidInput):
 		httpapi.WriteError(w, http.StatusBadRequest, "invalid_input", "Request input is invalid")
+	case errors.Is(err, ErrMessageLimitReached):
+		httpapi.WriteError(w, http.StatusBadRequest, "limit_reached", "Достигнут лимит: не более 20 сообщений в одном чате")
 	default:
 		if !httpapi.WriteGRPCError(w, err) {
 			httpapi.WriteError(w, http.StatusInternalServerError, "internal_error", "An internal error occurred")

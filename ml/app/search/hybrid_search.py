@@ -23,6 +23,9 @@ class HybridSearchEngine:
         self._conn = db_conn or get_db_connection()
         self.embedder = embedder or Embedder()
 
+    def set_connection(self, conn):
+        self._conn = conn
+
     def search(
         self,
         company_profile: Dict[str, Any],

@@ -117,6 +117,9 @@ class AgentServiceImplementation(agent_pb2_grpc.AgentServiceServicer):
                 trace_ids=[str(t) for t in res.get("traces", [])],
                 execution_time_ms=int(res.get("execution_time_ms") or 0)
             )
+        except RuntimeError as e:
+            logger.error(f"GeneratePersonalizedFeed unavailable: {e}")
+            context.abort(grpc.StatusCode.UNAVAILABLE, str(e))
         except Exception as e:
             logger.error(f"GeneratePersonalizedFeed failed: {e}", exc_info=True)
             context.abort(grpc.StatusCode.INTERNAL, str(e))
@@ -136,10 +139,33 @@ class AgentServiceImplementation(agent_pb2_grpc.AgentServiceServicer):
             context.abort(grpc.StatusCode.INVALID_ARGUMENT, "company_id, insight_id, and message are required")
 
         try:
+            insight_dict = None
+            if request.HasField("insight"):
+                ins = request.insight
+                insight_dict = {
+                    "id": ins.id,
+                    "document_id": ins.document_id,
+                    "title": ins.title,
+                    "event_facts": ins.event_facts,
+                    "relevance_reason": ins.relevance_reason,
+                    "potential_risks": ins.potential_risks,
+                    "potential_opportunities": ins.potential_opportunities,
+                    "alfa_bank_position": ins.alfa_bank_position,
+                    "recommended_actions": list(ins.recommended_actions),
+                    "relevance_score": ins.relevance_score,
+                }
+
+            history_list = [
+                {"role": msg.role, "content": msg.content}
+                for msg in request.history
+            ]
+
             result = generate_insight_chat_reply(
                 company_id=request.company_id,
                 insight_id=request.insight_id,
-                message=request.message
+                message=request.message,
+                insight=insight_dict,
+                history=history_list
             )
             chat_msgs = [
                 agent_pb2.ChatMessage(
@@ -174,39 +200,11 @@ class AgentServiceImplementation(agent_pb2_grpc.AgentServiceServicer):
             request.insight_id,
             request.conversation_id
         )
-        try:
-            _, exchanges = self.insight_pipeline.fetch_insight_chat_context(
-                request.company_id,
-                request.insight_id
-            )
-            items = []
-            for idx, ex in enumerate(exchanges):
-                items.append(agent_pb2.ChatHistoryMessage(
-                    id=f"{request.insight_id}-q-{idx}",
-                    role="user",
-                    content=str(ex.get("question", "")),
-                    created_at_unix_ms=0
-                ))
-                items.append(agent_pb2.ChatHistoryMessage(
-                    id=f"{request.insight_id}-a-{idx}",
-                    role="assistant",
-                    content=str(ex.get("answer", "")),
-                    created_at_unix_ms=0
-                ))
-
-            offset = max(0, int(request.offset))
-            limit = int(request.limit) if request.limit > 0 else len(items)
-            paged_items = items[offset:offset + limit]
-            has_more = (offset + limit) < len(items)
-
-            return agent_pb2.ChatHistoryResponse(
-                items=paged_items,
-                next_offset=offset + len(paged_items),
-                has_more=has_more
-            )
-        except Exception as e:
-            logger.error(f"GetChatHistory failed: {e}", exc_info=True)
-            context.abort(grpc.StatusCode.INTERNAL, str(e))
+        return agent_pb2.ChatHistoryResponse(
+            items=[],
+            next_offset=0,
+            has_more=False
+        )
 
     def GetExecutionTrace(
         self,

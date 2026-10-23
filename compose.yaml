@@ -14,7 +14,6 @@ services:
       - ./backend/migrations/000002_companies.up.sql:/docker-entrypoint-initdb.d/002_backend_companies.sql:ro
       - ./backend/migrations/000003_insights_chat.up.sql:/docker-entrypoint-initdb.d/003_backend_insights_chat.sql:ro
       - ./ml/migrations/000001_ml_init.up.sql:/docker-entrypoint-initdb.d/101_ml_init.sql:ro
-      - ./ml/migrations/000002_insight_chat_history.up.sql:/docker-entrypoint-initdb.d/102_ml_insight_chat_history.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres -d event_intel"]
       interval: 5s
@@ -30,10 +29,13 @@ services:
       DATABASE_URL: postgres://postgres:postgres@postgres:5432/event_intel?sslmode=disable
       PORT: "8000"
       GRPC_PORT: "50052"
-      LLM_MODEL: "Qwen3.6-35B-A3B"
+      LLM_MODEL: "${LLM_MODEL:-deepseek/deepseek-v4.1-flash}"
+      ETL_LLM_MODEL: "${ETL_LLM_MODEL:-google/gemma-4-26b-a4b-it}"
+      REASONER_LLM_MODEL: "${REASONER_LLM_MODEL:-deepseek/deepseek-v4.1-flash}"
+      CHAT_LLM_MODEL: "${CHAT_LLM_MODEL:-deepseek/deepseek-v4.1-flash}"
       EMBEDDING_MODEL: "text-embedding-3-small"
-      LLM_API_KEY: "${LLM_API_KEY:-}"
-      LLM_BASE_URL: "${LLM_BASE_URL:-}"
+      LLM_API_KEY: "${LLM_API_KEY:-sk-YJkUhu8medmTENALbK1DXg}"
+      LLM_BASE_URL: "${LLM_BASE_URL:-https://changellenge.up.railway.app/v1}"
       BACKEND_GRPC_ADDR: "backend:50051"
       ANALYTICS_DIR: "/app/data/analytics"
     volumes:
@@ -55,10 +57,13 @@ services:
       DATABASE_URL: "postgresql://postgres:postgres@postgres:5432/event_intel?sslmode=disable"
       NEWS_POLL_INTERVAL_SECONDS: "${NEWS_POLL_INTERVAL_SECONDS:-3600}"
       ANALYTICS_DIR: "/app/data/analytics"
-      LLM_MODEL: "Qwen3.6-35B-A3B"
+      LLM_MODEL: "${LLM_MODEL:-deepseek/deepseek-v4.1-flash}"
+      ETL_LLM_MODEL: "${ETL_LLM_MODEL:-google/gemma-4-26b-a4b-it}"
+      REASONER_LLM_MODEL: "${REASONER_LLM_MODEL:-deepseek/deepseek-v4.1-flash}"
+      CHAT_LLM_MODEL: "${CHAT_LLM_MODEL:-deepseek/deepseek-v4.1-flash}"
       EMBEDDING_MODEL: "text-embedding-3-small"
-      LLM_API_KEY: "${LLM_API_KEY:-}"
-      LLM_BASE_URL: "${LLM_BASE_URL:-}"
+      LLM_API_KEY: "${LLM_API_KEY:-sk-YJkUhu8medmTENALbK1DXg}"
+      LLM_BASE_URL: "${LLM_BASE_URL:-https://changellenge.up.railway.app/v1}"
     depends_on:
       postgres:
         condition: service_healthy

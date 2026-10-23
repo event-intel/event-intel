@@ -2,7 +2,10 @@ package feed
 
 import (
 	"context"
+	"errors"
+	"sort"
 	"testing"
+	"time"
 
 	agentpb "github.com/event-intel/event-intel/backend/internal/mlclient/pb"
 	"github.com/google/uuid"
@@ -31,6 +34,80 @@ func (r *testRepository) Get(_ context.Context, insightID uuid.UUID) (Insight, e
 func (r *testRepository) Upsert(_ context.Context, insight Insight) error {
 	r.items[insight.ID] = insight
 	return nil
+}
+
+func (r *testRepository) PruneToLimit(_ context.Context, companyID string, maxCount int) error {
+	if maxCount <= 0 {
+		return nil
+	}
+	for {
+		var companyInsights []Insight
+		for _, item := range r.items {
+			if item.CompanyID == companyID {
+				companyInsights = append(companyInsights, item)
+			}
+		}
+		if len(companyInsights) <= maxCount {
+			return nil
+		}
+
+		earliestDate := companyInsights[0].CreatedAt.Truncate(24 * time.Hour)
+		latestDate := earliestDate
+		for _, item := range companyInsights {
+			d := item.CreatedAt.Truncate(24 * time.Hour)
+			if d.Before(earliestDate) {
+				earliestDate = d
+			}
+			if d.After(latestDate) {
+				latestDate = d
+			}
+		}
+
+		if earliestDate.Before(latestDate) {
+			for _, item := range companyInsights {
+				if item.CreatedAt.Truncate(24 * time.Hour).Equal(earliestDate) {
+					delete(r.items, item.ID)
+				}
+			}
+		} else {
+			sort.Slice(companyInsights, func(i, j int) bool {
+				return companyInsights[i].CreatedAt.Before(companyInsights[j].CreatedAt)
+			})
+			excess := len(companyInsights) - maxCount
+			for i := 0; i < excess; i++ {
+				delete(r.items, companyInsights[i].ID)
+			}
+			return nil
+		}
+	}
+}
+
+func (r *testRepository) ListByCompany(_ context.Context, companyID string, offset, limit int) ([]InsightCard, bool, error) {
+	var companyInsights []Insight
+	for _, item := range r.items {
+		if item.CompanyID == companyID {
+			companyInsights = append(companyInsights, item)
+		}
+	}
+	sort.Slice(companyInsights, func(i, j int) bool {
+		return companyInsights[i].CreatedAt.After(companyInsights[j].CreatedAt)
+	})
+	if offset > len(companyInsights) {
+		return nil, false, nil
+	}
+	end := offset + limit
+	hasMore := false
+	if end < len(companyInsights) {
+		hasMore = true
+	} else {
+		end = len(companyInsights)
+	}
+	slice := companyInsights[offset:end]
+	cards := make([]InsightCard, len(slice))
+	for i, ins := range slice {
+		cards[i] = InsightCard{ID: ins.ID, CompanyID: ins.CompanyID, Title: ins.Title, Summary: ins.Summary}
+	}
+	return cards, hasMore, nil
 }
 
 type testMLClient struct {
@@ -67,7 +144,7 @@ func TestListUsesMLPaginationAndPersistsInsightIdentity(t *testing.T) {
 		t.Fatalf("ML pagination = (%d, %d), want (2, 0)", ml.topN, ml.offset)
 	}
 	stored := repo.items[page.Items[0].ID]
-	if stored.MLInsightID != "ml-1" || stored.DocumentID != "doc-1" {
+	if stored.EventFacts != "Fact 1" || stored.DocumentID != "doc-1" || stored.Title != "First" {
 		t.Fatalf("stored insight identity = %+v", stored)
 	}
 
@@ -78,5 +155,82 @@ func TestListUsesMLPaginationAndPersistsInsightIdentity(t *testing.T) {
 	}
 	if len(page.Items) != 1 || page.NextCursor != "" || ml.offset != 1 {
 		t.Fatalf("second page = %+v, ML offset = %d", page, ml.offset)
+	}
+}
+
+func TestPruneInsightsDeletesOldestDateBatch(t *testing.T) {
+	repo := &testRepository{items: make(map[uuid.UUID]Insight)}
+	companyID := "U_67"
+	now := time.Now().UTC()
+	yesterday := now.Add(-24 * time.Hour)
+
+	// Add 5 insights on yesterday
+	for i := 0; i < 5; i++ {
+		id := uuid.New()
+		repo.items[id] = Insight{
+			ID:         id,
+			CompanyID:  companyID,
+			Title:      "Old",
+			EventFacts: "Old fact",
+			CreatedAt:  yesterday,
+		}
+	}
+
+	// Add 98 insights on today
+	for i := 0; i < 98; i++ {
+		id := uuid.New()
+		repo.items[id] = Insight{
+			ID:         id,
+			CompanyID:  companyID,
+			Title:      "New",
+			EventFacts: "New fact",
+			CreatedAt:  now,
+		}
+	}
+
+	// Currently 103 insights (> 100). Prune to 100.
+	err := repo.PruneToLimit(context.Background(), companyID, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// All 5 insights from yesterday must be deleted, leaving 98 insights from today.
+	if len(repo.items) != 98 {
+		t.Fatalf("expected 98 insights remaining, got %d", len(repo.items))
+	}
+	for _, item := range repo.items {
+		if item.CreatedAt.Truncate(24 * time.Hour).Equal(yesterday.Truncate(24 * time.Hour)) {
+			t.Fatalf("found unexpected yesterday insight: %+v", item)
+		}
+	}
+}
+
+type failingMLClient struct{}
+
+func (failingMLClient) PersonalizedFeed(context.Context, string, string, int32, int32) (*agentpb.PersonalizedFeedResponse, error) {
+	return nil, errors.New("ML service unavailable")
+}
+
+func TestListFallsBackToCachedInsightsWhenMLFails(t *testing.T) {
+	companyID := "U_67"
+	cachedID := uuid.New()
+	repo := &testRepository{items: map[uuid.UUID]Insight{
+		cachedID: {
+			ID:         cachedID,
+			CompanyID:  companyID,
+			Title:      "Cached Insight",
+			Summary:    "Summary of cached insight",
+			EventFacts: "Facts",
+			CreatedAt:  time.Now(),
+		},
+	}}
+	svc := NewService(repo, testAccess{allowed: map[string]bool{companyID: true}}, failingMLClient{})
+
+	page, err := svc.List(context.Background(), uuid.New(), companyID, "", "", 10)
+	if err != nil {
+		t.Fatalf("expected fallback to cached insights, got error: %v", err)
+	}
+	if len(page.Items) != 1 || page.Items[0].ID != cachedID {
+		t.Fatalf("expected cached insight in page, got %+v", page.Items)
 	}
 }

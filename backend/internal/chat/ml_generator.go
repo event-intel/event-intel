@@ -2,9 +2,9 @@ package chat
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/event-intel/event-intel/backend/internal/feed"
 	agentpb "github.com/event-intel/event-intel/backend/internal/mlclient/pb"
@@ -12,8 +12,7 @@ import (
 )
 
 type ChatRPC interface {
-	SendChatMessage(context.Context, string, string, string, string, string) (*agentpb.ChatQueryResponse, error)
-	GetChatHistory(context.Context, string, string, string, int32, int32) (*agentpb.ChatHistoryResponse, error)
+	SendChatMessage(ctx context.Context, companyID, insightID, documentID, conversationID, message string, insight *agentpb.BusinessInsight, history []*agentpb.ChatMessage) (*agentpb.ChatQueryResponse, error)
 }
 
 type MLConversation struct {
@@ -24,8 +23,26 @@ func NewMLConversation(client ChatRPC) *MLConversation {
 	return &MLConversation{client: client}
 }
 
-func (c *MLConversation) Generate(ctx context.Context, insight feed.Insight, conversationID uuid.UUID, message string) (string, error) {
-	response, err := c.client.SendChatMessage(ctx, insight.CompanyID, insight.MLInsightID, insight.DocumentID, conversationID.String(), message)
+func (c *MLConversation) Generate(ctx context.Context, insight feed.Insight, conversationID uuid.UUID, message string, history []Message) (string, error) {
+	pbInsight := insightToProto(insight)
+	pbHistory := make([]*agentpb.ChatMessage, 0, len(history))
+	for _, h := range history {
+		pbHistory = append(pbHistory, &agentpb.ChatMessage{
+			Role:    h.Role,
+			Content: h.Content,
+		})
+	}
+
+	response, err := c.client.SendChatMessage(
+		ctx,
+		insight.CompanyID,
+		insight.ID.String(),
+		insight.DocumentID,
+		conversationID.String(),
+		message,
+		pbInsight,
+		pbHistory,
+	)
 	if err != nil {
 		return "", err
 	}
@@ -35,45 +52,44 @@ func (c *MLConversation) Generate(ctx context.Context, insight feed.Insight, con
 	if response.CompanyId != "" && response.CompanyId != insight.CompanyID {
 		return "", fmt.Errorf("ML chat returned a different company")
 	}
-	if response.InsightId != "" && response.InsightId != insight.MLInsightID {
+	if response.InsightId != "" && response.InsightId != insight.ID.String() {
 		return "", fmt.Errorf("ML chat returned a different insight")
 	}
 	return response.Content, nil
 }
 
-func (c *MLConversation) ListHistory(ctx context.Context, insight feed.Insight, conversationID uuid.UUID, offset, limit int) (MessagePage, error) {
-	response, err := c.client.GetChatHistory(ctx, insight.CompanyID, insight.MLInsightID, conversationID.String(), int32(limit), int32(offset))
-	if err != nil {
-		return MessagePage{}, err
+func insightToProto(ins feed.Insight) *agentpb.BusinessInsight {
+	pb := &agentpb.BusinessInsight{
+		Id:                     ins.ID.String(),
+		DocumentId:             ins.DocumentID,
+		Title:                  ins.Title,
+		EventFacts:             ins.EventFacts,
+		RelevanceReason:        ins.RelevanceReason,
+		PotentialRisks:         ins.PotentialRisks,
+		PotentialOpportunities: ins.PotentialOpportunities,
+		AlfaBankPosition:       ins.AlfaBankPosition,
+		RelevanceScore:         ins.RelevanceScore,
+		TraceId:                ins.AgentTraceID,
 	}
-	if response == nil {
-		return MessagePage{}, fmt.Errorf("ML chat history response is empty")
+	if len(ins.RecommendedActions) > 0 {
+		var actions []string
+		_ = json.Unmarshal(ins.RecommendedActions, &actions)
+		pb.RecommendedActions = actions
 	}
-	page := MessagePage{Items: make([]Message, 0, len(response.Items))}
-	for _, item := range response.Items {
-		if item == nil || strings.TrimSpace(item.Id) == "" {
-			return MessagePage{}, fmt.Errorf("ML chat history contains a message without id")
-		}
-		if item.Role != "user" && item.Role != "assistant" {
-			return MessagePage{}, fmt.Errorf("ML chat history contains an invalid role")
-		}
-		messageID, err := uuid.Parse(item.Id)
-		if err != nil {
-			messageID = uuid.NewSHA1(uuid.NameSpaceURL, []byte(conversationID.String()+":"+item.Id))
-		}
-		page.Items = append(page.Items, Message{
-			ID:        messageID,
-			ThreadID:  conversationID,
-			Role:      item.Role,
-			Content:   item.Content,
-			CreatedAt: time.UnixMilli(item.CreatedAtUnixMs).UTC(),
-		})
+	if len(ins.BankProductOffers) > 0 {
+		var offers []*agentpb.BankProductOffer
+		_ = json.Unmarshal(ins.BankProductOffers, &offers)
+		pb.BankProductOffers = offers
 	}
-	if response.HasMore {
-		if int(response.NextOffset) <= offset {
-			return MessagePage{}, fmt.Errorf("ML chat history returned a non-advancing offset")
-		}
-		page.NextCursor = encodeMessageCursor(int(response.NextOffset))
+	if len(ins.SourcesGrounding) > 0 {
+		var sources []*agentpb.SourceGrounding
+		_ = json.Unmarshal(ins.SourcesGrounding, &sources)
+		pb.SourcesGrounding = sources
 	}
-	return page, nil
+	if len(ins.RankingFeatures) > 0 {
+		var features map[string]float64
+		_ = json.Unmarshal(ins.RankingFeatures, &features)
+		pb.RankingFeatures = features
+	}
+	return pb
 }

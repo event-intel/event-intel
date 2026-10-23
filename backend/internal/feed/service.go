@@ -10,12 +10,12 @@ import (
 
 	agentpb "github.com/event-intel/event-intel/backend/internal/mlclient/pb"
 	"github.com/google/uuid"
-	"google.golang.org/protobuf/encoding/protojson"
 )
 
 const (
-	DefaultLimit = 20
-	MaxLimit     = 100
+	DefaultLimit          = 20
+	MaxLimit              = 100
+	MaxInsightsPerCompany = 100
 )
 
 var (
@@ -30,6 +30,8 @@ type CompanyAccess interface {
 type Repository interface {
 	Get(ctx context.Context, insightID uuid.UUID) (Insight, error)
 	Upsert(ctx context.Context, insight Insight) error
+	PruneToLimit(ctx context.Context, companyID string, maxCount int) error
+	ListByCompany(ctx context.Context, companyID string, offset, limit int) ([]InsightCard, bool, error)
 }
 
 type MLClient interface {
@@ -65,6 +67,15 @@ func (s *Service) List(ctx context.Context, userID uuid.UUID, companyID, userQue
 
 	response, err := s.ml.PersonalizedFeed(ctx, companyID, userQuery, int32(limit+1), int32(cursor.Offset))
 	if err != nil {
+		_ = s.repo.PruneToLimit(ctx, companyID, MaxInsightsPerCompany)
+		cachedCards, hasMore, cacheErr := s.repo.ListByCompany(ctx, companyID, cursor.Offset, limit)
+		if cacheErr == nil && len(cachedCards) > 0 {
+			page := Page{Items: cachedCards}
+			if hasMore {
+				page.NextCursor = encodeCursor(Cursor{Offset: cursor.Offset + limit})
+			}
+			return page, nil
+		}
 		return Page{}, fmt.Errorf("request personalized feed: %w", err)
 	}
 	if response == nil || (response.CompanyId != "" && response.CompanyId != companyID) {
@@ -78,6 +89,7 @@ func (s *Service) List(ctx context.Context, userID uuid.UUID, companyID, userQue
 		}
 		items = append(items, card)
 	}
+	_ = s.repo.PruneToLimit(ctx, companyID, MaxInsightsPerCompany)
 	page := Page{Items: items}
 	if len(items) > limit {
 		page.Items = items[:limit]
@@ -90,8 +102,8 @@ func (s *Service) persistGeneratedInsight(ctx context.Context, companyID string,
 	if generated == nil || strings.TrimSpace(generated.Title) == "" {
 		return InsightCard{}, fmt.Errorf("personalized feed contains an insight without a title")
 	}
-	summary := strings.TrimSpace(generated.EventFacts)
-	if summary == "" {
+	eventFacts := strings.TrimSpace(generated.EventFacts)
+	if eventFacts == "" {
 		return InsightCard{}, fmt.Errorf("personalized insight %q has no event_facts", generated.Id)
 	}
 	identity := strings.TrimSpace(generated.Id)
@@ -102,21 +114,47 @@ func (s *Service) persistGeneratedInsight(ctx context.Context, companyID string,
 		return InsightCard{}, fmt.Errorf("personalized insight %q has no stable identifier", generated.Title)
 	}
 	insightID := uuid.NewSHA1(uuid.NameSpaceURL, []byte("event-intel:ml:"+companyID+":"+identity))
-	analysis, err := (protojson.MarshalOptions{UseProtoNames: true}).Marshal(generated)
-	if err != nil {
-		return InsightCard{}, fmt.Errorf("marshal ML insight analysis: %w", err)
-	}
 	sources, err := json.Marshal(generated.SourcesGrounding)
 	if err != nil {
-		return InsightCard{}, fmt.Errorf("marshal ML insight sources: %w", err)
+		sources = []byte("[]")
 	}
+	actions, err := json.Marshal(generated.RecommendedActions)
+	if err != nil {
+		actions = []byte("[]")
+	}
+	offers, err := json.Marshal(generated.BankProductOffers)
+	if err != nil {
+		offers = []byte("[]")
+	}
+	features, err := json.Marshal(generated.RankingFeatures)
+	if err != nil {
+		features = []byte("{}")
+	}
+
 	insight := Insight{
-		ID: insightID, CompanyID: companyID, MLInsightID: identity, DocumentID: generated.DocumentId,
-		Title: generated.Title, Summary: summary, Analysis: analysis, Sources: sources,
+		ID:                     insightID,
+		CompanyID:              companyID,
+		DocumentID:             generated.DocumentId,
+		Title:                  generated.Title,
+		EventFacts:             eventFacts,
+		Summary:                eventFacts,
+		RelevanceReason:        generated.RelevanceReason,
+		PotentialRisks:         generated.PotentialRisks,
+		PotentialOpportunities: generated.PotentialOpportunities,
+		AlfaBankPosition:       generated.AlfaBankPosition,
+		RecommendedActions:     actions,
+		BankProductOffers:      offers,
+		SourcesGrounding:       sources,
+		RelevanceScore:         generated.RelevanceScore,
+		RankingFeatures:        features,
+		ModelUsed:              "alfa-agent",
+		AgentTraceID:           generated.TraceId,
+		IsVerified:             true,
 	}
 	if err := s.repo.Upsert(ctx, insight); err != nil {
 		return InsightCard{}, fmt.Errorf("save ML insight %s: %w", insightID, err)
 	}
+	_ = s.repo.PruneToLimit(ctx, companyID, MaxInsightsPerCompany)
 	return InsightCard{ID: insightID, CompanyID: companyID, Title: insight.Title, Summary: insight.Summary}, nil
 }
 

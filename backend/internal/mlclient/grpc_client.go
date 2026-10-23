@@ -10,7 +10,7 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 )
 
-const DefaultRPCTimeout = 45 * time.Second
+const DefaultRPCTimeout = 120 * time.Second
 
 type Client struct {
 	connection *grpc.ClientConn
@@ -55,7 +55,12 @@ func (c *Client) PersonalizedFeed(ctx context.Context, companyID, query string, 
 	return response, nil
 }
 
-func (c *Client) SendChatMessage(ctx context.Context, companyID, insightID, documentID, conversationID, message string) (*agentpb.ChatQueryResponse, error) {
+func (c *Client) SendChatMessage(
+	ctx context.Context,
+	companyID, insightID, documentID, conversationID, message string,
+	insight *agentpb.BusinessInsight,
+	history []*agentpb.ChatMessage,
+) (*agentpb.ChatQueryResponse, error) {
 	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
 	response, err := c.service.SendChatMessage(ctx, &agentpb.ChatQueryRequest{
@@ -64,6 +69,8 @@ func (c *Client) SendChatMessage(ctx context.Context, companyID, insightID, docu
 		Message:        message,
 		ConversationId: conversationID,
 		DocumentId:     documentID,
+		Insight:        insight,
+		History:        history,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("send ML chat message: %w", err)

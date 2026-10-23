@@ -7,6 +7,8 @@ import (
 
 	agentpb "github.com/event-intel/event-intel/backend/internal/mlclient/pb"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/test/bufconn"
 )
 
 type testAgentServer struct {
@@ -38,10 +40,8 @@ func (s *testAgentServer) GetExecutionTrace(_ context.Context, request *agentpb.
 }
 
 func TestClientSendsAgentContractFields(t *testing.T) {
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
+	buffer := 1024 * 1024
+	listener := bufconn.Listen(buffer)
 	server := grpc.NewServer()
 	agent := &testAgentServer{}
 	agentpb.RegisterAgentServiceServer(server, agent)
@@ -50,9 +50,19 @@ func TestClientSendsAgentContractFields(t *testing.T) {
 	}()
 	t.Cleanup(server.Stop)
 
-	client, err := NewClient(listener.Addr().String())
+	conn, err := grpc.NewClient("passthrough://bufnet",
+		grpc.WithContextDialer(func(context.Context, string) (net.Conn, error) {
+			return listener.Dial()
+		}),
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+	)
 	if err != nil {
 		t.Fatal(err)
+	}
+	client := &Client{
+		connection: conn,
+		service:    agentpb.NewAgentServiceClient(conn),
+		timeout:    DefaultRPCTimeout,
 	}
 	t.Cleanup(func() { _ = client.Close() })
 	ctx := context.Background()
@@ -64,11 +74,20 @@ func TestClientSendsAgentContractFields(t *testing.T) {
 		t.Fatalf("feed request = %+v", agent.feedRequest)
 	}
 
-	if _, err := client.SendChatMessage(ctx, "company", "insight", "document", "conversation", "message"); err != nil {
+	testInsight := &agentpb.BusinessInsight{Title: "Macro Alert", EventFacts: "Key rate unchanged"}
+	testHistory := []*agentpb.ChatMessage{{Role: "user", Content: "previous question"}}
+
+	if _, err := client.SendChatMessage(ctx, "company", "insight", "document", "conversation", "message", testInsight, testHistory); err != nil {
 		t.Fatal(err)
 	}
 	if agent.chatRequest.GetInsightId() != "insight" || agent.chatRequest.GetDocumentId() != "document" || agent.chatRequest.GetConversationId() != "conversation" {
 		t.Fatalf("chat request = %+v", agent.chatRequest)
+	}
+	if agent.chatRequest.GetInsight().GetTitle() != "Macro Alert" {
+		t.Fatalf("insight title = %q, want 'Macro Alert'", agent.chatRequest.GetInsight().GetTitle())
+	}
+	if len(agent.chatRequest.GetHistory()) != 1 || agent.chatRequest.GetHistory()[0].Content != "previous question" {
+		t.Fatalf("history = %+v", agent.chatRequest.GetHistory())
 	}
 
 	if _, err := client.GetChatHistory(ctx, "company", "insight", "conversation", 50, 10); err != nil {

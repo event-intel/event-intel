@@ -18,6 +18,9 @@ type ThreadRecord struct {
 type Repository interface {
 	GetOrCreateThread(context.Context, uuid.UUID, uuid.UUID, uuid.UUID, time.Time) (Thread, bool, error)
 	GetThreadForUser(context.Context, uuid.UUID, uuid.UUID) (ThreadRecord, error)
+	ListMessages(ctx context.Context, threadID uuid.UUID, offset, limit int) ([]Message, bool, error)
+	SaveExchange(ctx context.Context, userMsg, assistantMsg Message) error
+	CountMessages(ctx context.Context, threadID uuid.UUID) (int, error)
 }
 
 type PostgresRepository struct {
@@ -52,4 +55,67 @@ func (r *PostgresRepository) GetThreadForUser(ctx context.Context, threadID, use
 		return ThreadRecord{}, ErrNotFound
 	}
 	return thread, err
+}
+
+func (r *PostgresRepository) ListMessages(ctx context.Context, threadID uuid.UUID, offset, limit int) ([]Message, bool, error) {
+	if limit <= 0 {
+		limit = DefaultLimit
+	}
+	query := `
+		SELECT id, thread_id, role, content, created_at
+		FROM chat_messages
+		WHERE thread_id = $1
+		ORDER BY created_at ASC, id ASC
+		LIMIT $2 OFFSET $3`
+
+	rows, err := r.pool.Query(ctx, query, threadID, limit+1, offset)
+	if err != nil {
+		return nil, false, err
+	}
+	defer rows.Close()
+
+	var messages []Message
+	for rows.Next() {
+		var m Message
+		if err := rows.Scan(&m.ID, &m.ThreadID, &m.Role, &m.Content, &m.CreatedAt); err != nil {
+			return nil, false, err
+		}
+		messages = append(messages, m)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, false, err
+	}
+
+	hasMore := len(messages) > limit
+	if hasMore {
+		messages = messages[:limit]
+	}
+	return messages, hasMore, nil
+}
+
+func (r *PostgresRepository) SaveExchange(ctx context.Context, userMsg, assistantMsg Message) error {
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+
+	insertQuery := `
+		INSERT INTO chat_messages (id, thread_id, role, content, created_at)
+		VALUES ($1, $2, $3, $4, $5)`
+
+	if _, err := tx.Exec(ctx, insertQuery, userMsg.ID, userMsg.ThreadID, userMsg.Role, userMsg.Content, userMsg.CreatedAt); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, insertQuery, assistantMsg.ID, assistantMsg.ThreadID, assistantMsg.Role, assistantMsg.Content, assistantMsg.CreatedAt); err != nil {
+		return err
+	}
+
+	return tx.Commit(ctx)
+}
+
+func (r *PostgresRepository) CountMessages(ctx context.Context, threadID uuid.UUID) (int, error) {
+	var count int
+	err := r.pool.QueryRow(ctx, `SELECT COUNT(*) FROM chat_messages WHERE thread_id = $1`, threadID).Scan(&count)
+	return count, err
 }

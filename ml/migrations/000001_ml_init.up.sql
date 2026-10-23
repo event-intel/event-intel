@@ -57,34 +57,7 @@ CREATE INDEX IF NOT EXISTS idx_docs_okved_codes ON documents USING gin(okved_cod
 CREATE INDEX IF NOT EXISTS idx_docs_entities ON documents USING gin(entities jsonb_path_ops);
 CREATE INDEX IF NOT EXISTS idx_docs_macro_indicators ON documents USING gin(macro_indicators jsonb_path_ops);
 
--- 3. Personalized Insights Feed (Output of RAG + Ranking + LLM Agent)
-CREATE TABLE IF NOT EXISTS personalized_insights (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    company_id VARCHAR(64) NOT NULL, -- Logical reference to company master record in Go Backend
-    document_id VARCHAR(64) REFERENCES documents(id) ON DELETE SET NULL,
-    title TEXT NOT NULL,
-    event_facts TEXT NOT NULL,
-    relevance_reason TEXT NOT NULL,
-    potential_risks TEXT NOT NULL,
-    potential_opportunities TEXT NOT NULL,
-    alfa_bank_position TEXT NOT NULL,
-    recommended_actions JSONB NOT NULL DEFAULT '[]'::jsonb,
-    bank_product_offers JSONB NOT NULL DEFAULT '[]'::jsonb,
-    sources_grounding JSONB NOT NULL DEFAULT '[]'::jsonb,
-    relevance_score FLOAT NOT NULL DEFAULT 0.0,
-    ranking_features JSONB NOT NULL DEFAULT '{}'::jsonb,
-    model_used VARCHAR(64) NOT NULL,
-    agent_trace_id UUID,
-    is_verified BOOLEAN DEFAULT true,
-    user_feedback VARCHAR(32), -- 'useful', 'hidden', 'inaccurate'
-    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
-);
-
-CREATE INDEX IF NOT EXISTS idx_insights_company ON personalized_insights(company_id);
-CREATE INDEX IF NOT EXISTS idx_insights_created ON personalized_insights(created_at DESC);
-CREATE INDEX IF NOT EXISTS idx_insights_score ON personalized_insights(relevance_score DESC);
-
--- 4. Agent Execution Traces (Auditability, Multi-step Traceability, Token tracking)
+-- 3. Agent Execution Traces (Auditability, Multi-step Traceability, Token tracking)
 CREATE TABLE IF NOT EXISTS agent_execution_traces (
     trace_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     insight_id UUID,

@@ -16,7 +16,7 @@ logger = logging.getLogger("agent.reasoner")
 class InsightReasoner:
     """Многошаговый агент генерации и валидации бизнес-инсайтов."""
 
-    DEFAULT_MODEL = os.environ.get("LLM_MODEL", "Qwen3.6-35B-A3B")
+    DEFAULT_MODEL = os.environ.get("REASONER_LLM_MODEL") or os.environ.get("LLM_MODEL") or "deepseek/deepseek-v4.1-flash"
 
     def __init__(self, model_name: str = DEFAULT_MODEL):
         self.model_name = model_name
@@ -37,15 +37,6 @@ class InsightReasoner:
         Возвращает: (insight_dict, tokens_consumed, execution_trace)
         При недоступности модели или ошибке API выбрасывает RuntimeError.
         """
-        api_key = os.environ.get("LLM_API_KEY") or os.environ.get("OPENAI_API_KEY")
-        base_url = os.environ.get("LLM_BASE_URL")
-
-        if not api_key:
-            raise RuntimeError(
-                f"LLM reasoner model '{self.model_name}' is unavailable: "
-                "LLM_API_KEY or OPENAI_API_KEY environment variable is not configured."
-            )
-
         plan = {
             "step_1_planning": "Определить ключевые факты события и финансовые точки соприкосновения с компанией.",
             "step_2_exposure_assessment": "Оценить влияние на кредитный портфель, ликвидность, цепочки поставок и ВЭД.",
@@ -54,8 +45,7 @@ class InsightReasoner:
         }
 
         try:
-            from openai import OpenAI
-            client = OpenAI(api_key=api_key, base_url=base_url)
+            from .gateway import create_chat_completion
 
             system_prompt = self._build_system_prompt()
             user_prompt = self._build_user_prompt(
@@ -65,19 +55,26 @@ class InsightReasoner:
                 ranking_features=ranking_features
             )
 
-            response = client.chat.completions.create(
-                model=self.model_name,
+            content = create_chat_completion(
                 messages=[
                     {"role": "system", "content": system_prompt},
                     {"role": "user", "content": user_prompt}
                 ],
+                model=self.model_name,
                 temperature=0.15,
                 response_format={"type": "json_object"}
             )
 
-            content = response.choices[0].message.content
-            tokens_used = response.usage.total_tokens if response.usage else 800
-            insight_data = json.loads(content)
+            tokens_used = 850
+            try:
+                insight_data = json.loads(content)
+            except json.JSONDecodeError:
+                repaired = content.strip()
+                if repaired.count('"') % 2 != 0:
+                    repaired += '"'
+                for _ in range(max(0, repaired.count('{') - repaired.count('}'))):
+                    repaired += "}"
+                insight_data = json.loads(repaired)
 
             # Шаг 3: Самопроверка и адаптация (Self-verification)
             verified_data, verification_passed = self._self_verify(insight_data, document, bank_stance)

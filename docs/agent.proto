@@ -67,6 +67,8 @@ message ChatQueryRequest {
   string message = 3;
   string conversation_id = 4;
   string document_id = 5;
+  BusinessInsight insight = 6;
+  repeated ChatMessage history = 7;
 }
 
 message ChatQueryResponse {

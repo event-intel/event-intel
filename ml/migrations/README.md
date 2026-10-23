@@ -34,11 +34,12 @@
 
 | Номер | Файлы | Назначение |
 |---|---|---|
-| **000001** | `000001_ml_init.up.sql`<br>`000001_ml_init.down.sql` | Создание расширения `pgvector`, единой таблицы знаний `documents` с HNSW-индексом, таблиц персональной ленты `personalized_insights` и аудита агента `agent_execution_traces`. Наполнение таблицы `documents` производится динамически через ETL. |
-| **000002** | `000002_insight_chat_history.up.sql`<br>`000002_insight_chat_history.down.sql` | Создание таблицы `insight_chat_messages` для истории вопросов и ответов, привязанной к персонализированным инсайтам. |
+| **000001** | `000001_ml_init.up.sql`<br>`000001_ml_init.down.sql` | Создание расширения `pgvector`, единой таблицы знаний `documents` с HNSW-индексом и таблицы аудита агента `agent_execution_traces`. Наполнение таблицы `documents` производится динамически через ETL. |
+| **000002** | `000002_insight_chat_history.up.sql`<br>`000002_insight_chat_history.down.sql` | Историческая миграция (устарела). Хранение инсайтов и сообщений чата перенесено в базу данных Core Backend (`backend/migrations/000003_insights_chat.up.sql`). |
 
 ---
 
-## 3. Вынос данных компаний в Go Backend
+## 3. Вынос данных клиентов, инсайтов и чатов в Go Backend
 
-Таблицы клиентских профилей (`companies`), связей директоров/учредителей (`company_person_links`) и межбанковских платежей (`b2b_transactions`) хранятся и управляются в `backend/migrations/000002_companies.up.sql`. ML-пайплайн запрашивает их на лету через gRPC `:50051`.
+1. **Профили компаний:** Таблицы клиентских профилей (`companies`), связей директоров/учредителей (`company_person_links`) и межбанковских платежей (`b2b_transactions`) хранятся и управляются в `backend/migrations/000002_companies.up.sql`. ML-пайплайн запрашивает их на лету через gRPC `:50051`.
+2. **Персональные инсайты и чаты:** Таблицы персональной ленты (`insights`), сессий диалогов (`chat_threads`) и сообщений (`chat_messages`) хранятся и управляются в `backend/migrations/000003_insights_chat.up.sql`. ML-сервис является stateless compute engine, генерирующим ответы и возвращающим их по gRPC.
