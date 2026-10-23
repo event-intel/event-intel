@@ -1,0 +1,185 @@
+"""
+Unified ETL Pipeline Orchestrator for Multi-format Documents (.html, .pdf, .txt).
+Parses any document via LLM into a concise unified schema, computes 1536-dim embeddings,
+and stores records into the single 'documents' table in PostgreSQL (pgvector).
+"""
+
+import os
+import logging
+from typing import Dict, Any, List, Optional
+from datetime import datetime, timezone
+
+from .cleaner import clean_text, compute_content_hash, extract_file_content
+from .fetcher import DocumentFetcher
+from ..ai.doc_extractor import extract_unified_document, generate_embedding
+from ..db.connection import (
+    get_db_connection,
+    upsert_document,
+    get_all_in_memory_documents
+)
+
+logger = logging.getLogger("etl.pipeline")
+
+
+class ETLPipeline:
+    """Оркестратор унифицированного конвейера парсинга, векторизации и сохранения документов."""
+
+    def __init__(self, db_conn=None):
+        self._conn = db_conn
+        self.fetcher = DocumentFetcher()
+
+    def get_connection(self):
+        if self._conn is None or getattr(self._conn, "closed", True):
+            self._conn = get_db_connection()
+        return self._conn
+
+    def process_and_store_document(
+        self,
+        document_id: str,
+        title: str,
+        raw_text: str,
+        source_url: str = "",
+        source_type: str = "news",
+        source_name: Optional[str] = None,
+        file_type: str = "txt"
+    ) -> Dict[str, Any]:
+        """
+        Сквозной цикл обработки любого документа (.html, .pdf, .txt):
+        1. Извлечение и LLM-нормализация в единую лаконичную схему.
+        2. Вычисление эмбеддинга для концентрированного смыслового ядра.
+        3. Сохранение в единую таблицу 'documents'.
+        """
+        conn = self.get_connection()
+        cleaned_text = clean_text(raw_text)
+        content_hash = compute_content_hash(title, cleaned_text)
+
+        source_label = source_name or ("Центр макроэкономического анализа Альфа-Банка" if source_type == "bank_analytics" else "Деловые новости")
+
+        # 1. LLM-извлечение единой лаконичной схемы
+        unified_data, tokens_used = extract_unified_document(
+            title=title,
+            raw_text=cleaned_text,
+            source_type=source_type,
+            source_name=source_label,
+            file_type=file_type,
+            source_url=source_url
+        )
+
+        # 2. Вычисление эмбеддинга по концентрированной выжимке и позиции банка
+        semantic_kernel = (
+            f"Заголовок: {unified_data['title']}. "
+            f"Суть: {unified_data['summary']}. "
+            f"Позиция Альфа-Банка: {unified_data['bank_official_stance']}. "
+            f"Отрасль: {unified_data['category']} ({unified_data['analytics_type']}). "
+            f"Теги: {', '.join(unified_data['keywords'])}"
+        )
+        embedding = generate_embedding(semantic_kernel)
+
+        # 3. Сохранение в единую таблицу documents
+        doc_id = document_id or f"doc_{content_hash[:16]}"
+        saved_id = upsert_document(
+            conn=conn,
+            doc_id=doc_id,
+            source_type=unified_data["source_type"],
+            source_name=unified_data["source_name"],
+            source_url=source_url,
+            file_type=file_type,
+            title=unified_data["title"],
+            summary=unified_data["summary"],
+            category=unified_data["category"],
+            analytics_type=unified_data["analytics_type"],
+            okved_codes=unified_data["okved_codes"],
+            entities=unified_data["entities"],
+            macro_indicators=unified_data["macro_indicators"],
+            bank_official_stance=unified_data["bank_official_stance"],
+            recommended_banking_products=unified_data["recommended_banking_products"],
+            sentiment=unified_data["sentiment"],
+            urgency=unified_data["urgency"],
+            keywords=unified_data["keywords"],
+            content_hash=content_hash,
+            embedding=embedding
+        )
+
+        result = dict(unified_data)
+        result["id"] = saved_id
+        result["content_hash"] = content_hash
+        result["tokens_used"] = tokens_used
+        return result
+
+    def ingest_file(self, file_path: str, default_source_type: str = "news") -> Optional[Dict[str, Any]]:
+        """Парсит и загружает один файл любого поддерживаемого формата (.html, .pdf, .txt)."""
+        doc = self.fetcher.fetch_from_file(file_path, default_source_type=default_source_type)
+        if not doc:
+            return None
+
+        return self.process_and_store_document(
+            document_id=doc["document_id"],
+            title=doc["title"],
+            raw_text=doc["raw_text"],
+            source_url=doc["source_url"],
+            source_type=doc["source_type"],
+            source_name=doc["source_name"],
+            file_type=doc["file_type"]
+        )
+
+    def load_from_directory(self, dir_path: str, default_source_type: str = "news") -> List[Dict[str, Any]]:
+        """Сканирует каталог и загружает все поддерживаемые файлы (.html, .pdf, .txt)."""
+        docs = self.fetcher.fetch_from_directory(dir_path, default_source_type=default_source_type)
+        results = []
+        for doc in docs:
+            res = self.process_and_store_document(
+                document_id=doc["document_id"],
+                title=doc["title"],
+                raw_text=doc["raw_text"],
+                source_url=doc["source_url"],
+                source_type=doc["source_type"],
+                source_name=doc["source_name"],
+                file_type=doc["file_type"]
+            )
+            results.append(res)
+        return results
+
+    def load_analytics_from_directory(self, dir_path: str = "data/analytics") -> Dict[str, Any]:
+        """
+        Загружает аналитические отчеты любого расширения (.html, .pdf, .txt)
+        из data/analytics в единую таблицу 'documents'.
+        """
+        if not os.path.exists(dir_path):
+            dir_path = os.path.join("..", dir_path)
+
+        processed = self.load_from_directory(dir_path, default_source_type="bank_analytics")
+
+        return {
+            "status": "success",
+            "parsed_reports_count": len(processed),
+            "reports": processed
+        }
+
+    def run_full_sync(self) -> Dict[str, Any]:
+        """Запускает опрос внешних RSS лент и локальных документов."""
+        results = []
+
+        # Загрузка RSS
+        rss_articles = self.fetcher.fetch_all_configured_rss()
+        for doc in rss_articles:
+            res = self.process_and_store_document(
+                document_id=doc["document_id"],
+                title=doc["title"],
+                raw_text=doc["raw_text"],
+                source_url=doc["source_url"],
+                source_type=doc.get("source_type", "news"),
+                source_name=doc.get("source_name"),
+                file_type=doc.get("file_type", "html")
+            )
+            results.append(res)
+
+        # Если внешних статей нет, загружаем локальные из data/analytics
+        if not results:
+            local_results = self.load_analytics_from_directory("data/analytics")
+            results.extend(local_results.get("reports", []))
+
+        return {
+            "status": "success",
+            "processed_documents_count": len(results),
+            "documents": results
+        }

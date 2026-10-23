@@ -1,0 +1,60 @@
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: event_intel_postgres
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: event_intel
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d event_intel"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  ml:
+    build:
+      context: ./ml
+      dockerfile: Dockerfile
+    container_name: event_intel_ml
+    environment:
+      DATABASE_URL: postgres://postgres:postgres@postgres:5432/event_intel?sslmode=disable
+      PORT: "8000"
+      LLM_MODEL: "Qwen3.6-35B-A3B"
+      EMBEDDING_MODEL: "text-embedding-3-small"
+      LLM_API_KEY: "${LLM_API_KEY:-}"
+      LLM_BASE_URL: "${LLM_BASE_URL:-}"
+      BACKEND_GRPC_ADDR: "backend:50051"
+      BACKEND_REST_URL: "http://backend:8080"
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: event_intel_backend
+    environment:
+      APP_ENV: development
+      HTTP_ADDR: ":8080"
+      DATABASE_URL: postgres://postgres:postgres@postgres:5432/event_intel?sslmode=disable
+      COOKIE_SECURE: "false"
+      ML_SERVICE_URL: "http://ml:8000"
+    ports:
+      - "8080:8080"
+      - "50051:50051"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      ml:
+        condition: service_started
+
+volumes:
+  postgres_data:

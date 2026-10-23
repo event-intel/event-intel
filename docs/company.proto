@@ -1,0 +1,68 @@
+syntax = "proto3";
+
+package company;
+
+option go_package = "github.com/event-intel/event-intel/backend/internal/companies/pb";
+
+// CompanyService provides corporate client profiles, group links, and counterparty graphs
+// from Core Bank Backend to ML-pipeline for personalized RAG and hybrid search.
+service CompanyService {
+  // GetCompanyProfile returns full profile of a company (revenue, OKVED, bank products, FTS/customs)
+  rpc GetCompanyProfile(CompanyProfileRequest) returns (CompanyProfileResponse);
+
+  // GetRelatedCompanies returns counterparty graph: holding members, shared persons, and top B2B transaction partners
+  rpc GetRelatedCompanies(RelatedCompaniesRequest) returns (RelatedCompaniesResponse);
+}
+
+message CompanyProfileRequest {
+  string synthetic_u = 1;
+}
+
+message CompanyProfileResponse {
+  string synthetic_u = 1;
+  string group_id = 2;
+  string org_type = 3;
+  string okfs_name = 4;
+  string company_age_gradation = 5;
+  string eco_mark_label = 6;
+  string main_okved_code = 7;
+  string main_okved_name = 8;
+  double revenue_company = 9;
+  string cl_type = 10;
+  bool has_rko = 11;
+  bool has_guarantee = 12;
+  bool has_loan = 13;
+  bool has_leasing = 14;
+  bool has_deposit = 15;
+  bool has_salary_project = 16;
+  bool has_factoring = 17;
+  bool fts_flag = 18;
+  string fts_country_name = 19;
+  bool negative_mark = 20;
+  string workers_fns = 21;
+  string workers_spark = 22;
+  string city = 23;
+  string region = 24;
+  repeated string top_counterparty_ids = 25;
+}
+
+message RelatedCompaniesRequest {
+  string synthetic_u = 1;
+  int32 max_counterparties = 2;
+}
+
+message CounterpartyInfo {
+  string company_id = 1;
+  string relation_type = 2; // "supplier", "buyer", "holding_group", "shared_person"
+  double transaction_volume = 3;
+  int32 transaction_count = 4;
+}
+
+message RelatedCompaniesResponse {
+  string primary_company_id = 1;
+  string group_id = 2;
+  repeated string group_company_ids = 3;
+  repeated string shared_person_company_ids = 4;
+  repeated CounterpartyInfo counterparties = 5;
+  repeated string all_related_ids = 6;
+}
