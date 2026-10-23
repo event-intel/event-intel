@@ -1,1 +1,167 @@
 package feed
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+
+	agentpb "github.com/event-intel/event-intel/backend/internal/mlclient/pb"
+	"github.com/google/uuid"
+	"google.golang.org/protobuf/encoding/protojson"
+)
+
+const (
+	DefaultLimit = 20
+	MaxLimit     = 100
+)
+
+var (
+	ErrNotFound     = errors.New("not found")
+	ErrInvalidInput = errors.New("invalid input")
+)
+
+type CompanyAccess interface {
+	HasAccess(ctx context.Context, userID uuid.UUID, companyID string) (bool, error)
+}
+
+type Repository interface {
+	Get(ctx context.Context, insightID uuid.UUID) (Insight, error)
+	Upsert(ctx context.Context, insight Insight) error
+}
+
+type MLClient interface {
+	PersonalizedFeed(context.Context, string, string, int32, int32) (*agentpb.PersonalizedFeedResponse, error)
+}
+
+type Service struct {
+	repo   Repository
+	access CompanyAccess
+	ml     MLClient
+}
+
+func NewService(repo Repository, access CompanyAccess, ml MLClient) *Service {
+	return &Service{repo: repo, access: access, ml: ml}
+}
+
+func (s *Service) List(ctx context.Context, userID uuid.UUID, companyID, userQuery, cursorText string, limit int) (Page, error) {
+	if limit < 1 || limit > MaxLimit {
+		return Page{}, ErrInvalidInput
+	}
+	cursor, err := decodeCursor(cursorText)
+	if err != nil {
+		return Page{}, ErrInvalidInput
+	}
+
+	allowed, err := s.access.HasAccess(ctx, userID, companyID)
+	if err != nil {
+		return Page{}, fmt.Errorf("check company access: %w", err)
+	}
+	if !allowed {
+		return Page{}, ErrNotFound
+	}
+
+	response, err := s.ml.PersonalizedFeed(ctx, companyID, userQuery, int32(limit+1), int32(cursor.Offset))
+	if err != nil {
+		return Page{}, fmt.Errorf("request personalized feed: %w", err)
+	}
+	if response == nil || (response.CompanyId != "" && response.CompanyId != companyID) {
+		return Page{}, fmt.Errorf("personalized feed returned mismatched company")
+	}
+	items := make([]InsightCard, 0, len(response.Insights))
+	for _, generated := range response.Insights {
+		card, err := s.persistGeneratedInsight(ctx, companyID, generated)
+		if err != nil {
+			return Page{}, err
+		}
+		items = append(items, card)
+	}
+	page := Page{Items: items}
+	if len(items) > limit {
+		page.Items = items[:limit]
+		page.NextCursor = encodeCursor(Cursor{Offset: cursor.Offset + limit})
+	}
+	return page, nil
+}
+
+func (s *Service) persistGeneratedInsight(ctx context.Context, companyID string, generated *agentpb.BusinessInsight) (InsightCard, error) {
+	if generated == nil || strings.TrimSpace(generated.Title) == "" {
+		return InsightCard{}, fmt.Errorf("personalized feed contains an insight without a title")
+	}
+	summary := strings.TrimSpace(generated.EventFacts)
+	if summary == "" {
+		return InsightCard{}, fmt.Errorf("personalized insight %q has no event_facts", generated.Id)
+	}
+	identity := strings.TrimSpace(generated.Id)
+	if identity == "" {
+		identity = strings.TrimSpace(generated.DocumentId)
+	}
+	if identity == "" {
+		return InsightCard{}, fmt.Errorf("personalized insight %q has no stable identifier", generated.Title)
+	}
+	insightID := uuid.NewSHA1(uuid.NameSpaceURL, []byte("event-intel:ml:"+companyID+":"+identity))
+	analysis, err := (protojson.MarshalOptions{UseProtoNames: true}).Marshal(generated)
+	if err != nil {
+		return InsightCard{}, fmt.Errorf("marshal ML insight analysis: %w", err)
+	}
+	sources, err := json.Marshal(generated.SourcesGrounding)
+	if err != nil {
+		return InsightCard{}, fmt.Errorf("marshal ML insight sources: %w", err)
+	}
+	insight := Insight{
+		ID: insightID, CompanyID: companyID, MLInsightID: identity, DocumentID: generated.DocumentId,
+		Title: generated.Title, Summary: summary, Analysis: analysis, Sources: sources,
+	}
+	if err := s.repo.Upsert(ctx, insight); err != nil {
+		return InsightCard{}, fmt.Errorf("save ML insight %s: %w", insightID, err)
+	}
+	return InsightCard{ID: insightID, CompanyID: companyID, Title: insight.Title, Summary: insight.Summary}, nil
+}
+
+func (s *Service) Get(ctx context.Context, userID, insightID uuid.UUID) (Insight, error) {
+	insight, err := s.repo.Get(ctx, insightID)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return Insight{}, ErrNotFound
+		}
+		return Insight{}, fmt.Errorf("get insight: %w", err)
+	}
+	allowed, err := s.access.HasAccess(ctx, userID, insight.CompanyID)
+	if err != nil {
+		return Insight{}, fmt.Errorf("check company access: %w", err)
+	}
+	if !allowed {
+		return Insight{}, ErrNotFound
+	}
+	return insight, nil
+}
+
+type Cursor struct {
+	Offset int
+}
+
+type cursorPayload struct {
+	Offset int `json:"offset"`
+}
+
+func encodeCursor(c Cursor) string {
+	data, _ := json.Marshal(cursorPayload{Offset: c.Offset})
+	return base64.RawURLEncoding.EncodeToString(data)
+}
+
+func decodeCursor(value string) (*Cursor, error) {
+	if value == "" {
+		return &Cursor{}, nil
+	}
+	data, err := base64.RawURLEncoding.DecodeString(value)
+	if err != nil {
+		return nil, err
+	}
+	var p cursorPayload
+	if err := json.Unmarshal(data, &p); err != nil || p.Offset < 0 {
+		return nil, errors.New("invalid cursor")
+	}
+	return &Cursor{Offset: p.Offset}, nil
+}

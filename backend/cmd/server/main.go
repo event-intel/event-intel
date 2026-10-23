@@ -11,8 +11,12 @@ import (
 	"time"
 
 	"github.com/event-intel/event-intel/backend/internal/auth"
+	"github.com/event-intel/event-intel/backend/internal/chat"
 	"github.com/event-intel/event-intel/backend/internal/companies"
 	"github.com/event-intel/event-intel/backend/internal/config"
+	"github.com/event-intel/event-intel/backend/internal/feed"
+	"github.com/event-intel/event-intel/backend/internal/httpapi"
+	"github.com/event-intel/event-intel/backend/internal/mlclient"
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -32,19 +36,26 @@ func main() {
 		log.Fatal("ping database: ", err)
 	}
 
-	// 1. Auth service
+	// Инициализация ML клиента
+	mlClient, err := mlclient.NewClient(cfg.MLGRPCAddr)
+	if err != nil {
+		log.Fatal("connect ML client: ", err)
+	}
+	defer mlClient.Close()
+
+	// 1. Auth service & handler
 	authService, err := auth.NewService(auth.NewPostgresRepository(pool))
 	if err != nil {
-		log.Fatal(err)
+		log.Fatal("init auth service: ", err)
 	}
 	authHandler := auth.NewHandler(authService, cfg.CookieSecure)
 
-	// 2. Companies service & repository
+	// 2. Companies service, repository & handler
 	companyRepo := companies.NewPostgresRepository(pool)
 	companyService := companies.NewService(companyRepo)
 	companyHandler := companies.NewHandler(companyService)
 
-	// 3. gRPC server for ML-pipeline integration
+	// 3. gRPC server для интеграции с компаниями
 	grpcServer := companies.NewGRPCServer(companyService, 50051)
 	if err := grpcServer.Start(); err != nil {
 		log.Printf("Warning: failed to start gRPC server on 50051: %v", err)
@@ -53,17 +64,41 @@ func main() {
 	}
 	defer grpcServer.Stop()
 
-	// 4. HTTP Router
-	rootRouter := chi.NewRouter()
-	rootRouter.Use(middleware.Logger)
-	rootRouter.Use(middleware.Recoverer)
+	// 4. Feed & Chat services
+	access := companies.NewPostgresAccessChecker(pool)
+	feedService := feed.NewService(feed.NewPostgresRepository(pool), access, mlClient)
+	feedHandler := feed.NewHandler(feedService)
 
-	rootRouter.Mount("/api/v1/auth", authHandler.Routes())
-	rootRouter.Mount("/api/v1/companies", companyHandler.Routes())
+	chatService := chat.NewService(chat.NewPostgresRepository(pool), feedService, access, chat.NewMLConversation(mlClient))
+	chatHandler := chat.NewHandler(chatService)
+
+	// 5. HTTP Router
+	router := chi.NewRouter()
+	router.Use(middleware.Logger)
+	router.Use(middleware.Recoverer)
+
+	// Публичные роуты
+	router.Mount("/api/v1/auth", authHandler.Routes())
+	router.Mount("/api/v1/companies", companyHandler.Routes())
+
+	// Защищенные роуты (требуют авторизации)
+	router.Group(func(r chi.Router) {
+		r.Use(auth.Middleware)
+		r.Get("/api/v1/users/me", func(w http.ResponseWriter, req *http.Request) {
+			claims, ok := auth.ClaimsFromContext(req.Context())
+			if !ok {
+				httpapi.WriteError(w, http.StatusUnauthorized, "unauthorized", "Bearer token required")
+				return
+			}
+			httpapi.WriteJSON(w, http.StatusOK, map[string]string{"id": claims.UserID.String(), "email": claims.Email})
+		})
+		feedHandler.RegisterRoutes(r)
+		chatHandler.RegisterRoutes(r)
+	})
 
 	server := &http.Server{
 		Addr:              cfg.HTTPAddr,
-		Handler:           rootRouter,
+		Handler:           router,
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 

@@ -9,12 +9,12 @@ services:
     ports:
       - "5432:5432"
     volumes:
-      - postgres_data:/var/lib/postgresql/data
+      - app-db-data-auth-stub:/var/lib/postgresql/data
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres -d event_intel"]
       interval: 5s
       timeout: 5s
-      retries: 5
+      retries: 10
 
   ml:
     build:
@@ -47,6 +47,7 @@ services:
       DATABASE_URL: postgres://postgres:postgres@postgres:5432/event_intel?sslmode=disable
       COOKIE_SECURE: "false"
       ML_SERVICE_URL: "http://ml:8000"
+      ANSWER_GENERATOR: stub
     ports:
       - "8080:8080"
       - "50051:50051"
@@ -55,6 +56,28 @@ services:
         condition: service_healthy
       ml:
         condition: service_started
+    command: >
+      sh -c "
+        /app/server
+      "
+
+  auth-stub:
+    build:
+      context: ./backend
+    entrypoint: ["/app/auth-stub"]
+    environment:
+      DATABASE_URL: postgres://postgres:postgres@postgres:5432/event_intel?sslmode=disable
+      AUTH_STUB_ADDR: ":8081"
+      AUTH_STUB_SQLITE_PATH: /data/alpha-auth-stub.db
+      MAIN_SERVICE_URL: http://localhost:8080
+    ports:
+      - "8081:8081"
+    volumes:
+      - auth-stub-data:/data
+    depends_on:
+      postgres:
+        condition: service_healthy
 
 volumes:
-  postgres_data:
+  app-db-data-auth-stub:
+  auth-stub-data:

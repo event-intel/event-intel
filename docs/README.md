@@ -2,8 +2,8 @@
 
 Store architecture notes and HTTP/JSON API contracts in this directory.
 
-## Реализованная аутентификация
+## Демонстрационная авторизация
 
-Добавлены регистрация и вход (`POST /api/v1/auth/register`, `POST /api/v1/auth/login`), выход (`POST /api/v1/auth/logout`) и получение текущего пользователя (`GET /api/v1/users/me`). Пользователи и серверные сессии хранятся в PostgreSQL; пароль защищён Argon2id, токен сессии передаётся в HttpOnly cookie, в базе хранится только его SHA-256-хеш. Для таблиц users и sessions подготовлены отдельные up/down SQL-миграции, запускаемые через golang-migrate, не при старте API.
+Авторизация реализована как локальная заглушка Alpha Business, не предназначенная для production. Отдельный Go-сервис на `:8081` хранит пять заранее созданных аккаунтов и компании в SQLite через GORM; пароли хранятся в виде bcrypt-хешей. `POST /login` выдаёт HS256 JWT с `user_id` и `email`. Основной API принимает этот JWT в `Authorization: Bearer <token>`; общий секрет заглушки намеренно задан в коде только для демонстрации.
 
-Использованные инструменты и технологии: Go, chi для HTTP-маршрутизации, pgx для доступа к PostgreSQL, golang-migrate для миграций и `golang.org/x/crypto/argon2` для хеширования паролей. Проверки кода выполняются командами `go test ./...` и `go vet ./...`.
+JWT middleware находится в `backend/internal/auth`, общие fixtures — в `backend/internal/demodata`, SQLite handlers — в `backend/internal/authstub`. В `authstub` оставлены два теста на login/JWT и защищённый company redirect. Все тесты: `cd backend && go test ./...`.
