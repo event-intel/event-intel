@@ -1,26 +1,40 @@
-# ====================================================================
-# Dockerfile for Go Backend Service
-# ====================================================================
-FROM golang:1.22-alpine AS builder
+# syntax=docker/dockerfile:1.6
 
-WORKDIR /app
+# ====================================================================
+# Build Stage
+# ====================================================================
+FROM golang:1.25-alpine AS build
+
+WORKDIR /src
 
 RUN apk add --no-cache git
 
-COPY go.mod go.sum ./
+COPY go.mod go.sum* ./
 RUN go mod download
 
 COPY . .
-RUN CGO_ENABLED=0 GOOS=linux go build -o /server ./cmd/server
 
+# Сборка всех необходимых бинарников для бэкенда и заглушек
+RUN CGO_ENABLED=0 go build -ldflags '-s -w' -o /out/server ./cmd/server
+RUN CGO_ENABLED=0 go build -ldflags '-s -w' -o /out/auth-stub ./cmd/auth-stub
+
+# ====================================================================
+# Runtime Stage
+# ====================================================================
 FROM alpine:3.19
 
+RUN apk add --no-cache ca-certificates tzdata curl
+
 WORKDIR /app
-RUN apk --no-cache add ca-certificates tzdata curl
 
-COPY --from=builder /server /app/server
-COPY migrations/ /app/migrations/
+# Копируем скомпилированные бинарники
+COPY --from=build /out/server /app/server
+COPY --from=build /out/auth-stub /app/auth-stub
 
-EXPOSE 8080
+# Копируем миграции, если они используются в проекте
+COPY --from=build /src/migrations/ /app/migrations/
 
-CMD ["/app/server"]
+EXPOSE 8080 50051 8081
+
+# По умолчанию запускаем сервер (в compose.yaml команда может переопределяться)
+ENTRYPOINT ["/app/server"]
