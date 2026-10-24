@@ -11,6 +11,7 @@ import math
 import threading
 import atexit
 from contextlib import contextmanager
+from datetime import datetime, timezone
 from functools import lru_cache
 from typing import List, Dict, Any, Optional
 
@@ -239,7 +240,8 @@ def upsert_document(
     urgency: int,
     keywords: List[str],
     content_hash: str,
-    embedding: Optional[List[float]] = None
+    embedding: Optional[List[float]] = None,
+    published_at: Optional[datetime] = None
 ) -> str:
     """
     Сохраняет или обновляет запись в единой таблице 'documents'.
@@ -264,7 +266,8 @@ def upsert_document(
         "urgency": urgency,
         "keywords": keywords,
         "content_hash": content_hash,
-        "embedding": embedding
+        "embedding": embedding,
+        "published_at": published_at or datetime.now(timezone.utc)
     }
 
     if conn is None:
@@ -292,7 +295,8 @@ def upsert_document(
             urgency,
             keywords,
             content_hash,
-            _format_vector(embedding)
+            _format_vector(embedding),
+            record["published_at"]
         ))
         result_id = cur.fetchone()[0]
         conn.commit()

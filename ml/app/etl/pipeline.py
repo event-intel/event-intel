@@ -7,6 +7,8 @@ and stores records into the single 'documents' table in PostgreSQL (pgvector).
 import os
 import logging
 import threading
+from email.utils import parsedate_to_datetime
+from datetime import datetime, timezone
 from typing import Dict, Any, List, Optional
 
 from .cleaner import clean_text, compute_content_hash
@@ -21,6 +23,24 @@ from ..database.connection import (
 logger = logging.getLogger("etl.pipeline")
 _SYNC_LOCK_KEY = 7419202601
 _SYNC_MUTEX = threading.Lock()
+
+
+def _normalize_published_at(value: Optional[str]) -> datetime:
+    if not value:
+        return datetime.now(timezone.utc)
+
+    try:
+        try:
+            published_at = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except (AttributeError, TypeError, ValueError):
+            published_at = parsedate_to_datetime(value)
+    except (AttributeError, TypeError, ValueError, OverflowError):
+        logger.warning("Invalid publication date %r; using ingestion time", value)
+        return datetime.now(timezone.utc)
+
+    if published_at.tzinfo is None:
+        published_at = published_at.replace(tzinfo=timezone.utc)
+    return published_at.astimezone(timezone.utc)
 
 
 class ETLPipeline:
@@ -39,7 +59,8 @@ class ETLPipeline:
         source_type: str = "news",
         source_name: Optional[str] = None,
         file_type: str = "txt",
-        db_conn=None
+        db_conn=None,
+        published_at: Optional[str] = None
     ) -> Optional[Dict[str, Any]]:
         """
         Сквозной цикл обработки любого документа (.html, .pdf, .txt):
@@ -49,6 +70,7 @@ class ETLPipeline:
         """
         cleaned_text = clean_text(raw_text)
         content_hash = compute_content_hash(title, cleaned_text)
+        published_at_value = _normalize_published_at(published_at)
         connection_source = db_conn if db_conn is not None else self._conn
         with connection_lease(connection_source) as conn:
             existing_id = find_document_id_by_content_hash(conn, content_hash)
@@ -101,12 +123,14 @@ class ETLPipeline:
                 urgency=unified_data["urgency"],
                 keywords=unified_data["keywords"],
                 content_hash=content_hash,
-                embedding=embedding
+                embedding=embedding,
+                published_at=published_at_value
             )
 
         result = dict(unified_data)
         result["id"] = saved_id
         result["content_hash"] = content_hash
+        result["published_at"] = published_at_value.isoformat()
         result["tokens_used"] = tokens_used
         return result
 
@@ -123,7 +147,8 @@ class ETLPipeline:
             source_url=doc["source_url"],
             source_type=doc["source_type"],
             source_name=doc["source_name"],
-            file_type=doc["file_type"]
+            file_type=doc["file_type"],
+            published_at=doc.get("published_at")
         )
 
     def load_from_directory(
@@ -144,6 +169,7 @@ class ETLPipeline:
                 source_type=doc["source_type"],
                 source_name=doc["source_name"],
                 file_type=doc["file_type"],
+                published_at=doc.get("published_at"),
                 db_conn=db_conn
             )
             if res:
@@ -203,6 +229,7 @@ class ETLPipeline:
                             source_type=doc.get("source_type", "news"),
                             source_name=doc.get("source_name"),
                             file_type=doc.get("file_type", "html"),
+                            published_at=doc.get("published_at"),
                             db_conn=conn
                         )
                         if result:
