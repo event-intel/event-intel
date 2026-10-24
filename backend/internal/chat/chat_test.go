@@ -31,15 +31,14 @@ func (p *chatTestInsights) Get(_ context.Context, _ uuid.UUID, insightID uuid.UU
 }
 
 type recordingConversation struct {
-	conversationID uuid.UUID
-	message        string
-	historyCount   int
+	message      string
+	historyCount int
 }
 
 const testAnswer = "Тестовый ответ консультанта"
 
-func (c *recordingConversation) Generate(_ context.Context, _ feed.Insight, conversationID uuid.UUID, message string, history []Message) (string, error) {
-	c.conversationID, c.message = conversationID, message
+func (c *recordingConversation) Generate(_ context.Context, _ feed.Insight, message string, history []Message) (string, error) {
+	c.message = message
 	c.historyCount = len(history)
 	return testAnswer, nil
 }
@@ -149,8 +148,8 @@ func TestAddMessageDelegatesAndSavesToBackendDB(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if conversation.conversationID != thread.ID || conversation.message != "Что это значит?" {
-		t.Fatalf("conversation received id=%s message=%q", conversation.conversationID, conversation.message)
+	if conversation.message != "Что это значит?" {
+		t.Fatalf("conversation received message=%q", conversation.message)
 	}
 	if exchange.User.Content != "Что это значит?" || exchange.Assistant.Content != testAnswer {
 		t.Fatalf("unexpected exchange: %+v", exchange)

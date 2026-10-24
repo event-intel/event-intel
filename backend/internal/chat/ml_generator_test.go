@@ -15,7 +15,7 @@ type chatRPCStub struct {
 	history   []*agentpb.ChatMessage
 }
 
-func (s *chatRPCStub) SendChatMessage(_ context.Context, _, insightID, _, _, _ string, insight *agentpb.BusinessInsight, history []*agentpb.ChatMessage) (*agentpb.ChatQueryResponse, error) {
+func (s *chatRPCStub) SendChatMessage(_ context.Context, _, insightID, _, _ string, insight *agentpb.BusinessInsight, history []*agentpb.ChatMessage) (*agentpb.ChatQueryResponse, error) {
 	s.insightID = insightID
 	s.pbInsight = insight
 	s.history = history
@@ -38,7 +38,7 @@ func TestMLConversationPassesFullInsightAndHistory(t *testing.T) {
 		{ID: uuid.New(), Role: "assistant", Content: "prev answer"},
 	}
 
-	ans, err := conversation.Generate(context.Background(), insight, uuid.New(), "new question", history)
+	ans, err := conversation.Generate(context.Background(), insight, "new question", history)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -7,13 +7,14 @@ Provides high-performance inter-service communication with Core Go Backend.
 import os
 import json
 import logging
+import uuid
 from concurrent import futures
-from typing import Dict, Any, Optional
+from typing import Optional
 
 import grpc
-from google.protobuf.json_format import MessageToDict
 
 from app.pb import agent_pb2, agent_pb2_grpc
+from app.database.connection import load_sql
 from app.pipeline.feed_generator import PersonalizedInsightPipeline
 from app.server import generate_insight_chat_reply, ChatServiceUnavailable
 
@@ -25,7 +26,6 @@ class AgentServiceImplementation(agent_pb2_grpc.AgentServiceServicer):
     gRPC Servicer, реализующий все методы агента:
     - GeneratePersonalizedFeed
     - SendChatMessage
-    - GetChatHistory
     - GetExecutionTrace
     """
 
@@ -192,23 +192,6 @@ class AgentServiceImplementation(agent_pb2_grpc.AgentServiceServicer):
             logger.error(f"SendChatMessage failed: {e}", exc_info=True)
             context.abort(grpc.StatusCode.INTERNAL, str(e))
 
-    def GetChatHistory(
-        self,
-        request: agent_pb2.ChatHistoryRequest,
-        context: grpc.ServicerContext
-    ) -> agent_pb2.ChatHistoryResponse:
-        logger.info(
-            "gRPC GetChatHistory called: company_id=%s, insight_id=%s, conversation_id=%s",
-            request.company_id,
-            request.insight_id,
-            request.conversation_id
-        )
-        return agent_pb2.ChatHistoryResponse(
-            items=[],
-            next_offset=0,
-            has_more=False
-        )
-
     def GetExecutionTrace(
         self,
         request: agent_pb2.TraceRequest,
@@ -217,17 +200,53 @@ class AgentServiceImplementation(agent_pb2_grpc.AgentServiceServicer):
         logger.info("gRPC GetExecutionTrace called: trace_id=%s", request.trace_id)
         if not request.trace_id:
             context.abort(grpc.StatusCode.INVALID_ARGUMENT, "trace_id is required")
+        try:
+            trace_uuid = uuid.UUID(request.trace_id)
+        except ValueError:
+            context.abort(grpc.StatusCode.INVALID_ARGUMENT, "trace_id must be a UUID")
+
+        conn = self.insight_pipeline.get_connection()
+        if conn is None:
+            context.abort(grpc.StatusCode.UNAVAILABLE, "Trace storage is unavailable")
+
+        trace = None
+        try:
+            with conn.cursor() as cur:
+                cur.execute(load_sql("get_agent_trace.sql"), (str(trace_uuid),))
+                row = cur.fetchone()
+                if row is not None:
+                    trace = dict(zip((desc[0] for desc in cur.description), row))
+            conn.rollback()
+        except Exception as e:
+            logger.error("GetExecutionTrace failed for %s: %s", request.trace_id, e, exc_info=True)
+            try:
+                conn.rollback()
+            except Exception:
+                logger.exception("Failed to roll back after GetExecutionTrace error")
+            context.abort(grpc.StatusCode.INTERNAL, "Failed to load execution trace")
+
+        if trace is None:
+            context.abort(grpc.StatusCode.NOT_FOUND, "Execution trace not found")
+
+        try:
+            tokens_consumed = int(trace["tokens_consumed"])
+            execution_time_ms = int(trace["execution_time_ms"])
+            if tokens_consumed < 0 or execution_time_ms < 0:
+                raise ValueError("trace metrics must be non-negative")
+        except (TypeError, ValueError) as e:
+            logger.error("Execution trace %s has invalid metrics: %s", request.trace_id, e)
+            context.abort(grpc.StatusCode.INTERNAL, "Execution trace contains invalid metrics")
 
         return agent_pb2.TraceResponse(
-            trace_id=request.trace_id,
-            company_id="",
-            step_number=1,
-            agent_role="Macroeconomic Corporate Advisor",
-            model_name=os.environ.get("LLM_MODEL", "Qwen3.6-35B-A3B"),
-            input_state_json="{}",
-            output_state_json="{}",
-            tokens_consumed=850,
-            execution_time_ms=120
+            trace_id=str(trace["trace_id"]),
+            company_id=str(trace["company_id"]),
+            step_number=int(trace["step_number"]),
+            agent_role=str(trace["agent_role"]),
+            model_name=str(trace["model_name"]),
+            input_state_json=json.dumps(trace["input_state"], ensure_ascii=False),
+            output_state_json=json.dumps(trace["output_state"], ensure_ascii=False),
+            tokens_consumed=tokens_consumed,
+            execution_time_ms=execution_time_ms
         )
 
 

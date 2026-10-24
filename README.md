@@ -123,7 +123,7 @@ docker compose up --build -d company-seeder auth-stub api
 | `user4@test.com` | `pass4` | АО Компания 6, ИП Компания 7, ООО Компания 8 |
 | `user5@test.com` | `pass5` | АО Компания 9 |
 
-Backend обращается к ML по protobuf/gRPC для генерации персональной ленты, отправки сообщений, чтения истории чата и получения execution trace. ML может получать профили и граф связей компаний через `company.CompanyService` backend. Контракты находятся в `proto_from_repo/agent.proto` и `proto_from_repo/company.proto`.
+Backend обращается к ML по protobuf/gRPC для генерации персональной ленты, отправки сообщений и получения execution trace. История чата хранится и читается backend-сервисом с проверкой доступа пользователя. ML может получать профили и граф связей компаний через `company.CompanyService` backend. Контракты находятся в `docs/agent.proto` и `docs/company.proto`.
 
 Auth-stub покрыт двумя тестами: вход и JWT, а также доступ к назначенной компании и redirect.
 

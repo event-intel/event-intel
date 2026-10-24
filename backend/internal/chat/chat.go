@@ -52,7 +52,7 @@ type Exchange struct {
 }
 
 type Conversation interface {
-	Generate(ctx context.Context, insight feed.Insight, conversationID uuid.UUID, message string, history []Message) (string, error)
+	Generate(ctx context.Context, insight feed.Insight, message string, history []Message) (string, error)
 }
 
 type InsightProvider interface {
@@ -142,7 +142,7 @@ func (s *Service) AddMessage(ctx context.Context, userID, threadID uuid.UUID, co
 	}
 
 	history, _, _ := s.repo.ListMessages(ctx, threadID, 0, 50)
-	answer, err := s.conversation.Generate(ctx, insight, threadID, content, history)
+	answer, err := s.conversation.Generate(ctx, insight, content, history)
 	if err != nil {
 		return Exchange{}, fmt.Errorf("generate answer: %w", err)
 	}

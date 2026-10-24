@@ -23,6 +23,10 @@ from ..database.connection import get_db_connection, get_all_in_memory_documents
 logger = logging.getLogger("pipeline.agent_generator")
 
 
+class TracePersistenceError(RuntimeError):
+    """Raised when an execution trace cannot be persisted."""
+
+
 def make_insight_id(company_id: str, document_id: str) -> str:
     company_id = company_id.strip()
     document_id = document_id.strip()
@@ -110,7 +114,7 @@ class PersonalizedInsightPipeline:
         conn = self.get_connection()
         trace_id = str(uuid.uuid4())
         if conn is None:
-            return trace_id
+            raise TracePersistenceError("Database is unavailable; execution trace was not saved.")
 
         sql = load_sql("insert_agent_trace.sql")
         try:
@@ -132,9 +136,9 @@ class PersonalizedInsightPipeline:
                 conn.commit()
                 return trace_id
         except Exception as e:
-            logger.warning(f"Не удалось записать трассировку: {e}")
+            logger.error("Не удалось записать трассировку: %s", e, exc_info=True)
             conn.rollback()
-            return trace_id
+            raise TracePersistenceError("Execution trace could not be saved.") from e
 
     def save_insight_to_db(
         self,

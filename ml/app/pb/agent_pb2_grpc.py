@@ -52,11 +52,6 @@ class AgentServiceStub:
                 request_serializer=agent__pb2.TraceRequest.SerializeToString,
                 response_deserializer=agent__pb2.TraceResponse.FromString,
                 _registered_method=True)
-        self.GetChatHistory = channel.unary_unary(
-                '/agent.AgentService/GetChatHistory',
-                request_serializer=agent__pb2.ChatHistoryRequest.SerializeToString,
-                response_deserializer=agent__pb2.ChatHistoryResponse.FromString,
-                _registered_method=True)
 
 
 class AgentServiceServicer:
@@ -80,12 +75,6 @@ class AgentServiceServicer:
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
-    def GetChatHistory(self, request, context):
-        """Missing associated documentation comment in .proto file."""
-        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
-        context.set_details('Method not implemented!')
-        raise NotImplementedError('Method not implemented!')
-
 
 def add_AgentServiceServicer_to_server(servicer, server):
     rpc_method_handlers = {
@@ -103,11 +92,6 @@ def add_AgentServiceServicer_to_server(servicer, server):
                     servicer.GetExecutionTrace,
                     request_deserializer=agent__pb2.TraceRequest.FromString,
                     response_serializer=agent__pb2.TraceResponse.SerializeToString,
-            ),
-            'GetChatHistory': grpc.unary_unary_rpc_method_handler(
-                    servicer.GetChatHistory,
-                    request_deserializer=agent__pb2.ChatHistoryRequest.FromString,
-                    response_serializer=agent__pb2.ChatHistoryResponse.SerializeToString,
             ),
     }
     generic_handler = grpc.method_handlers_generic_handler(
@@ -191,33 +175,6 @@ class AgentService:
             '/agent.AgentService/GetExecutionTrace',
             agent__pb2.TraceRequest.SerializeToString,
             agent__pb2.TraceResponse.FromString,
-            options,
-            channel_credentials,
-            insecure,
-            call_credentials,
-            compression,
-            wait_for_ready,
-            timeout,
-            metadata,
-            _registered_method=True)
-
-    @staticmethod
-    def GetChatHistory(request,
-            target,
-            options=(),
-            channel_credentials=None,
-            call_credentials=None,
-            insecure=False,
-            compression=None,
-            wait_for_ready=None,
-            timeout=None,
-            metadata=None):
-        return grpc.experimental.unary_unary(
-            request,
-            target,
-            '/agent.AgentService/GetChatHistory',
-            agent__pb2.ChatHistoryRequest.SerializeToString,
-            agent__pb2.ChatHistoryResponse.FromString,
             options,
             channel_credentials,
             insecure,

@@ -8,11 +8,10 @@ import (
 
 	"github.com/event-intel/event-intel/backend/internal/feed"
 	agentpb "github.com/event-intel/event-intel/backend/internal/mlclient/pb"
-	"github.com/google/uuid"
 )
 
 type ChatRPC interface {
-	SendChatMessage(ctx context.Context, companyID, insightID, documentID, conversationID, message string, insight *agentpb.BusinessInsight, history []*agentpb.ChatMessage) (*agentpb.ChatQueryResponse, error)
+	SendChatMessage(ctx context.Context, companyID, insightID, documentID, message string, insight *agentpb.BusinessInsight, history []*agentpb.ChatMessage) (*agentpb.ChatQueryResponse, error)
 }
 
 type MLConversation struct {
@@ -23,7 +22,7 @@ func NewMLConversation(client ChatRPC) *MLConversation {
 	return &MLConversation{client: client}
 }
 
-func (c *MLConversation) Generate(ctx context.Context, insight feed.Insight, conversationID uuid.UUID, message string, history []Message) (string, error) {
+func (c *MLConversation) Generate(ctx context.Context, insight feed.Insight, message string, history []Message) (string, error) {
 	pbInsight := insightToProto(insight)
 	pbHistory := make([]*agentpb.ChatMessage, 0, len(history))
 	for _, h := range history {
@@ -38,7 +37,6 @@ func (c *MLConversation) Generate(ctx context.Context, insight feed.Insight, con
 		insight.CompanyID,
 		insight.ID.String(),
 		insight.DocumentID,
-		conversationID.String(),
 		message,
 		pbInsight,
 		pbHistory,
