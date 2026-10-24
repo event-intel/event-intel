@@ -18,7 +18,7 @@ from ..search.hybrid_search import HybridSearchEngine
 from ..search.reranker import FeatureRanker
 from ..search.bank_retriever import BankAnalyticsRetriever
 from .context import ClientContextExtractor
-from ..database.connection import get_db_connection, get_all_in_memory_documents, load_sql
+from ..database.connection import connection_lease, get_all_in_memory_documents, load_sql
 
 logger = logging.getLogger("pipeline.agent_generator")
 
@@ -57,32 +57,29 @@ class PersonalizedInsightPipeline:
         self.bank_retriever = BankAnalyticsRetriever(self._conn)
         self.reasoner = InsightReasoner()
 
-    def get_connection(self):
-        if self._conn is None or (hasattr(self._conn, "closed") and self._conn.closed):
-            self._conn = get_db_connection()
-            if self._conn:
-                self.search_engine.set_connection(self._conn)
-                self.bank_retriever.set_connection(self._conn)
-        return self._conn
-
     def fetch_company_profile(self, company_id: str) -> Optional[Dict[str, Any]]:
         """Запрашивает профиль компании у Go-бэкенда через gRPC-клиент."""
         return self.company_client.get_company_profile(company_id)
 
     def fetch_bank_reports(self) -> List[Dict[str, Any]]:
         """Загружает актуальные аналитические отчеты Альфа-Банка для синергии ранжирования."""
-        conn = self.get_connection()
-        if conn is not None:
-            sql = load_sql("fetch_bank_reports.sql")
+        with connection_lease(self._conn) as conn:
+            if conn is None:
+                return self._bank_reports_in_memory()
+
             try:
                 with conn.cursor() as cur:
-                    cur.execute(sql)
+                    cur.execute(load_sql("fetch_bank_reports.sql"))
                     cols = [desc[0] for desc in cur.description]
                     return [dict(zip(cols, row)) for row in cur.fetchall()]
-            except Exception:
+            except Exception as e:
+                logger.warning("Could not load bank reports from PostgreSQL: %s", e, exc_info=True)
                 conn.rollback()
 
-        # Если база недоступна, берем из in-memory документов documents
+            return self._bank_reports_in_memory()
+
+    @staticmethod
+    def _bank_reports_in_memory() -> List[Dict[str, Any]]:
         return [
             {
                 "id": doc.get("id"),
@@ -111,33 +108,35 @@ class PersonalizedInsightPipeline:
         cited_document_ids: List[str] = None
     ) -> str:
         """Сохраняет пошаговую трассировку выполнения агентной логики в таблицу agent_execution_traces."""
-        conn = self.get_connection()
         trace_id = str(uuid.uuid4())
-        if conn is None:
-            raise TracePersistenceError("Database is unavailable; execution trace was not saved.")
-
-        sql = load_sql("insert_agent_trace.sql")
         try:
-            with conn.cursor() as cur:
-                cur.execute(sql, (
-                    trace_id,
-                    insight_id,
-                    company_id,
-                    user_query,
-                    step_number,
-                    agent_role,
-                    model_name,
-                    json.dumps(input_state, ensure_ascii=False),
-                    json.dumps(output_state, ensure_ascii=False),
-                    cited_document_ids or [],
-                    tokens_consumed,
-                    execution_time_ms
-                ))
-                conn.commit()
-                return trace_id
+            with connection_lease(self._conn) as conn:
+                if conn is None:
+                    raise TracePersistenceError(
+                        "Database is unavailable; execution trace was not saved."
+                    )
+
+                with conn.cursor() as cur:
+                    cur.execute(load_sql("insert_agent_trace.sql"), (
+                        trace_id,
+                        insight_id,
+                        company_id,
+                        user_query,
+                        step_number,
+                        agent_role,
+                        model_name,
+                        json.dumps(input_state, ensure_ascii=False),
+                        json.dumps(output_state, ensure_ascii=False),
+                        cited_document_ids or [],
+                        tokens_consumed,
+                        execution_time_ms
+                    ))
+                    conn.commit()
+                    return trace_id
+        except TracePersistenceError:
+            raise
         except Exception as e:
             logger.error("Не удалось записать трассировку: %s", e, exc_info=True)
-            conn.rollback()
             raise TracePersistenceError("Execution trace could not be saved.") from e
 
     def save_insight_to_db(

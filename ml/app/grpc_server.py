@@ -14,7 +14,7 @@ from typing import Optional
 import grpc
 
 from app.pb import agent_pb2, agent_pb2_grpc
-from app.database.connection import load_sql
+from app.database.connection import ConnectionPoolExhausted, connection_lease, load_sql
 from app.pipeline.feed_generator import PersonalizedInsightPipeline
 from app.server import generate_insight_chat_reply, ChatServiceUnavailable
 
@@ -205,26 +205,26 @@ class AgentServiceImplementation(agent_pb2_grpc.AgentServiceServicer):
         except ValueError:
             context.abort(grpc.StatusCode.INVALID_ARGUMENT, "trace_id must be a UUID")
 
-        conn = self.insight_pipeline.get_connection()
-        if conn is None:
-            context.abort(grpc.StatusCode.UNAVAILABLE, "Trace storage is unavailable")
-
         trace = None
+        storage_unavailable = False
         try:
-            with conn.cursor() as cur:
-                cur.execute(load_sql("get_agent_trace.sql"), (str(trace_uuid),))
-                row = cur.fetchone()
-                if row is not None:
-                    trace = dict(zip((desc[0] for desc in cur.description), row))
-            conn.rollback()
+            with connection_lease(self.insight_pipeline._conn) as conn:
+                if conn is None:
+                    storage_unavailable = True
+                else:
+                    with conn.cursor() as cur:
+                        cur.execute(load_sql("get_agent_trace.sql"), (str(trace_uuid),))
+                        row = cur.fetchone()
+                        if row is not None:
+                            trace = dict(zip((desc[0] for desc in cur.description), row))
+        except ConnectionPoolExhausted as e:
+            context.abort(grpc.StatusCode.UNAVAILABLE, str(e))
         except Exception as e:
             logger.error("GetExecutionTrace failed for %s: %s", request.trace_id, e, exc_info=True)
-            try:
-                conn.rollback()
-            except Exception:
-                logger.exception("Failed to roll back after GetExecutionTrace error")
             context.abort(grpc.StatusCode.INTERNAL, "Failed to load execution trace")
 
+        if storage_unavailable:
+            context.abort(grpc.StatusCode.UNAVAILABLE, "Trace storage is unavailable")
         if trace is None:
             context.abort(grpc.StatusCode.NOT_FOUND, "Execution trace not found")
 

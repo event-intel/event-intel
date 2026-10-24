@@ -13,6 +13,7 @@ from typing import Dict, Any, Optional, List, Tuple
 
 from fastapi import FastAPI, HTTPException, Body
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 import uvicorn
 
@@ -22,7 +23,7 @@ logger = logging.getLogger("ml.server")
 # Инициализация пайплайнов
 from .etl.pipeline import ETLPipeline
 from .pipeline.feed_generator import PersonalizedInsightPipeline
-from .database.connection import get_db_connection, load_sql
+from .database.connection import ConnectionPoolExhausted, connection_lease, load_sql
 
 etl_pipeline = ETLPipeline()
 insight_pipeline = PersonalizedInsightPipeline()
@@ -117,6 +118,12 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+
+@app.exception_handler(ConnectionPoolExhausted)
+def handle_connection_pool_exhaustion(_, exc: ConnectionPoolExhausted):
+    return JSONResponse(status_code=503, content={"detail": str(exc)})
+
+
 class FeedRequest(BaseModel):
     company_id: str
     query: Optional[str] = None
@@ -143,6 +150,8 @@ def run_etl_sync():
     try:
         res = etl_pipeline.run_full_sync()
         return res
+    except ConnectionPoolExhausted as e:
+        raise HTTPException(status_code=503, detail=str(e)) from e
     except Exception as e:
         logger.error(f"ETL Sync failed: {e}")
         raise HTTPException(status_code=500, detail=str(e))
@@ -153,6 +162,8 @@ def load_analytics_endpoint(analytics_dir: str = "data/analytics"):
     try:
         res = etl_pipeline.load_analytics_from_directory(dir_path=analytics_dir)
         return res
+    except ConnectionPoolExhausted as e:
+        raise HTTPException(status_code=503, detail=str(e)) from e
     except Exception as e:
         logger.error(f"Load analytics failed: {e}")
         raise HTTPException(status_code=500, detail=str(e))
@@ -167,6 +178,8 @@ def parse_documents_endpoint(path: str = "data/analytics", source_type: str = "n
         else:
             docs = etl_pipeline.load_from_directory(path, default_source_type=source_type)
             return {"status": "success", "processed": len(docs), "documents": docs}
+    except ConnectionPoolExhausted as e:
+        raise HTTPException(status_code=503, detail=str(e)) from e
     except Exception as e:
         logger.error(f"Parse documents failed: {e}")
         raise HTTPException(status_code=500, detail=str(e))
@@ -182,6 +195,8 @@ def generate_feed(payload: FeedRequest):
             offset=payload.offset
         )
         return res
+    except ConnectionPoolExhausted as e:
+        raise HTTPException(status_code=503, detail=str(e)) from e
     except Exception as e:
         logger.error(f"Feed generation failed: {e}")
         raise HTTPException(status_code=500, detail=str(e))
@@ -206,16 +221,23 @@ def chat_query(payload: ChatRequest):
 @app.get("/api/ml/traces/{trace_id}")
 def get_trace(trace_id: str):
     """Получение пошаговых аудиторских логов агентной цепочки."""
-    conn = etl_pipeline.get_connection()
     try:
-        with conn.cursor() as cur:
-            cur.execute(load_sql("get_agent_trace.sql"), (trace_id,))
-            row = cur.fetchone()
-            if not row:
-                raise HTTPException(status_code=404, detail="Трассировка не найдена")
-            cols = [desc[0] for desc in cur.description]
-            return dict(zip(cols, row))
+        with connection_lease() as conn:
+            if conn is None:
+                raise HTTPException(status_code=503, detail="Database is unavailable")
+            with conn.cursor() as cur:
+                cur.execute(load_sql("get_agent_trace.sql"), (trace_id,))
+                row = cur.fetchone()
+                if not row:
+                    raise HTTPException(status_code=404, detail="Трассировка не найдена")
+                cols = [desc[0] for desc in cur.description]
+                return dict(zip(cols, row))
+    except HTTPException:
+        raise
+    except ConnectionPoolExhausted as e:
+        raise HTTPException(status_code=503, detail=str(e)) from e
     except Exception as e:
+        logger.exception("Could not load trace %s", trace_id)
         raise HTTPException(status_code=500, detail=str(e))
 
 def run_standalone_server(port: int = 8000):
