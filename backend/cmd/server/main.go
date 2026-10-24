@@ -55,9 +55,8 @@ func main() {
 	// 3. Сервисы компаний, ленты и чатов
 	companyRepo := companies.NewPostgresRepository(pool)
 	companyService := companies.NewService(companyRepo)
-	companyHandler := companies.NewHandler(companyService)
-
 	access := companies.NewPostgresAccessChecker(pool)
+	companyHandler := companies.NewHandler(companyService, access)
 	feedService := feed.NewService(feed.NewPostgresRepository(pool), access, mlClient)
 	feedHandler := feed.NewHandler(feedService)
 
@@ -90,9 +89,6 @@ func main() {
 		_, _ = w.Write([]byte(`{"status":"healthy","service":"backend"}`))
 	})
 
-	// Публичные маршруты компаний
-	companyHandler.RegisterRoutes(router)
-
 	// Защищенные маршруты (требуют Bearer JWT, выданный auth-stub на порту :8081)
 	router.Group(func(r chi.Router) {
 		r.Use(auth.Middleware)
@@ -104,6 +100,7 @@ func main() {
 			}
 			httpapi.WriteJSON(w, http.StatusOK, map[string]string{"id": claims.UserID.String(), "email": claims.Email})
 		})
+		companyHandler.RegisterRoutes(r)
 		feedHandler.RegisterRoutes(r)
 		chatHandler.RegisterRoutes(r)
 	})
