@@ -25,6 +25,7 @@ var (
 	ErrNotFound            = errors.New("not found")
 	ErrInvalidInput        = errors.New("invalid input")
 	ErrMessageLimitReached = errors.New("message limit reached: max 20 messages per chat thread")
+	ErrThreadBusy          = errors.New("chat thread is processing another message")
 )
 
 type Thread struct {
@@ -125,14 +126,6 @@ func (s *Service) AddMessage(ctx context.Context, userID, threadID uuid.UUID, co
 		return Exchange{}, err
 	}
 
-	count, err := s.repo.CountMessages(ctx, threadID)
-	if err != nil {
-		return Exchange{}, fmt.Errorf("count messages: %w", err)
-	}
-	if count >= MaxMessagesPerThread {
-		return Exchange{}, ErrMessageLimitReached
-	}
-
 	insight, err := s.insights.Get(ctx, userID, thread.InsightID)
 	if err != nil {
 		if errors.Is(err, feed.ErrNotFound) {
@@ -141,7 +134,27 @@ func (s *Service) AddMessage(ctx context.Context, userID, threadID uuid.UUID, co
 		return Exchange{}, fmt.Errorf("load insight: %w", err)
 	}
 
-	history, _, _ := s.repo.ListMessages(ctx, threadID, 0, 50)
+	messageLease, acquired, err := s.repo.LockThread(ctx, threadID)
+	if err != nil {
+		return Exchange{}, fmt.Errorf("lock chat thread: %w", err)
+	}
+	if !acquired {
+		return Exchange{}, ErrThreadBusy
+	}
+	defer messageLease.Release()
+
+	count, err := messageLease.CountMessages(ctx)
+	if err != nil {
+		return Exchange{}, fmt.Errorf("count messages: %w", err)
+	}
+	if count+2 > MaxMessagesPerThread {
+		return Exchange{}, ErrMessageLimitReached
+	}
+
+	history, _, err := messageLease.ListMessages(ctx, 0, MaxMessagesPerThread)
+	if err != nil {
+		return Exchange{}, fmt.Errorf("load chat history: %w", err)
+	}
 	answer, err := s.conversation.Generate(ctx, insight, content, history)
 	if err != nil {
 		return Exchange{}, fmt.Errorf("generate answer: %w", err)
@@ -154,7 +167,7 @@ func (s *Service) AddMessage(ctx context.Context, userID, threadID uuid.UUID, co
 	userMsg := Message{ID: uuid.New(), ThreadID: threadID, Role: "user", Content: content, CreatedAt: now}
 	assistantMsg := Message{ID: uuid.New(), ThreadID: threadID, Role: "assistant", Content: answer, CreatedAt: now.Add(time.Microsecond)}
 
-	if err := s.repo.SaveExchange(ctx, userMsg, assistantMsg); err != nil {
+	if err := messageLease.SaveExchange(ctx, userMsg, assistantMsg); err != nil {
 		return Exchange{}, fmt.Errorf("save chat exchange to db: %w", err)
 	}
 

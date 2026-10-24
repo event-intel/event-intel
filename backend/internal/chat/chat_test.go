@@ -49,6 +49,7 @@ type chatTestRepository struct {
 	threads   map[uuid.UUID]ThreadRecord
 	byOwner   map[[2]uuid.UUID]uuid.UUID
 	messages  map[uuid.UUID][]Message
+	locked    map[uuid.UUID]bool
 }
 
 func newChatTestRepository() *chatTestRepository {
@@ -56,6 +57,7 @@ func newChatTestRepository() *chatTestRepository {
 		threads:  make(map[uuid.UUID]ThreadRecord),
 		byOwner:  make(map[[2]uuid.UUID]uuid.UUID),
 		messages: make(map[uuid.UUID][]Message),
+		locked:   make(map[uuid.UUID]bool),
 	}
 }
 
@@ -112,6 +114,44 @@ func (r *chatTestRepository) CountMessages(_ context.Context, threadID uuid.UUID
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return len(r.messages[threadID]), nil
+}
+
+func (r *chatTestRepository) LockThread(_ context.Context, threadID uuid.UUID) (ThreadMessageLease, bool, error) {
+	r.mu.Lock()
+	if r.locked[threadID] {
+		r.mu.Unlock()
+		return nil, false, nil
+	}
+	r.locked[threadID] = true
+	r.mu.Unlock()
+
+	return &chatTestMessageLease{repo: r, threadID: threadID}, true, nil
+}
+
+type chatTestMessageLease struct {
+	repo     *chatTestRepository
+	threadID uuid.UUID
+	once     sync.Once
+}
+
+func (l *chatTestMessageLease) CountMessages(ctx context.Context) (int, error) {
+	return l.repo.CountMessages(ctx, l.threadID)
+}
+
+func (l *chatTestMessageLease) ListMessages(ctx context.Context, offset, limit int) ([]Message, bool, error) {
+	return l.repo.ListMessages(ctx, l.threadID, offset, limit)
+}
+
+func (l *chatTestMessageLease) SaveExchange(ctx context.Context, userMsg, assistantMsg Message) error {
+	return l.repo.SaveExchange(ctx, userMsg, assistantMsg)
+}
+
+func (l *chatTestMessageLease) Release() {
+	l.once.Do(func() {
+		l.repo.mu.Lock()
+		delete(l.repo.locked, l.threadID)
+		l.repo.mu.Unlock()
+	})
 }
 
 func newChatTestService(repo *chatTestRepository, companyID string, insightID uuid.UUID, conversation Conversation) *Service {

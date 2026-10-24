@@ -277,11 +277,12 @@ sequenceDiagram
         API-->>User: Список сообщений
     else Уточняющий вопрос
         User->>API: POST /chats/{id}/messages
-        API->>DB: Проверить владельца, загрузить инсайт и историю
+        API->>DB: Проверить владельца, взять per-thread lock, проверить лимит и загрузить историю
         API->>ML: SendChatMessage с context(insight, history)
         ML-->>API: Ответ ассистента
         API->>DB: Сохранить user и assistant реплики в chat_messages
         API-->>User: Пара сообщений, 201
+        Note over API,DB: Параллельный POST для этого thread получает 409; история и лимит не расходятся
     end
 ```
 
