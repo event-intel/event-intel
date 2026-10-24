@@ -121,6 +121,7 @@ class FeedRequest(BaseModel):
     company_id: str
     query: Optional[str] = None
     top_n: Optional[int] = 3
+    offset: int = 0
 
 class ChatRequest(BaseModel):
     company_id: str
@@ -177,7 +178,8 @@ def generate_feed(payload: FeedRequest):
         res = insight_pipeline.run_personalized_feed_generation(
             company_id=payload.company_id,
             user_query=payload.query,
-            top_n_insights=payload.top_n or 3
+            top_n_insights=payload.top_n or 3,
+            offset=payload.offset
         )
         return res
     except Exception as e:

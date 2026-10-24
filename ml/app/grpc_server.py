@@ -46,13 +46,16 @@ class AgentServiceImplementation(agent_pb2_grpc.AgentServiceServicer):
         )
         if not request.company_id:
             context.abort(grpc.StatusCode.INVALID_ARGUMENT, "company_id is required")
+        if request.offset < 0:
+            context.abort(grpc.StatusCode.INVALID_ARGUMENT, "offset must be non-negative")
 
         try:
             top_n = request.top_n if request.top_n > 0 else 3
             res = self.insight_pipeline.run_personalized_feed_generation(
                 company_id=request.company_id,
                 user_query=request.user_query or None,
-                top_n_insights=top_n
+                top_n_insights=top_n,
+                offset=request.offset
             )
 
             insights_proto = []

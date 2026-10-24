@@ -23,6 +23,15 @@ from ..database.connection import get_db_connection, get_all_in_memory_documents
 logger = logging.getLogger("pipeline.agent_generator")
 
 
+def make_insight_id(company_id: str, document_id: str) -> str:
+    company_id = company_id.strip()
+    document_id = document_id.strip()
+    if not company_id or not document_id:
+        raise ValueError("company_id and document_id are required for insight identity")
+    identity = f"event-intel:insight:{company_id}:{document_id}"
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, identity))
+
+
 class PersonalizedInsightPipeline:
     """
     Основной пайплайн персонализации корпоративных новостных инсайтов.
@@ -144,7 +153,8 @@ class PersonalizedInsightPipeline:
         self,
         company_id: str,
         user_query: Optional[str] = None,
-        top_n_insights: int = 3
+        top_n_insights: int = 3,
+        offset: int = 0
     ) -> Dict[str, Any]:
         """
         Сквозной запуск пайплайна формирования персональной ленты инсайтов:
@@ -155,6 +165,11 @@ class PersonalizedInsightPipeline:
         5. Полная трассировка всех шагов.
         """
         start_time = time.time()
+        if top_n_insights <= 0:
+            raise ValueError("top_n_insights must be positive")
+        if offset < 0:
+            raise ValueError("offset must be non-negative")
+        window_size = offset + top_n_insights
 
         # Шаг 1: Загрузка профиля компании и связей у бэкенда через gRPC
         company = self.fetch_company_profile(company_id)
@@ -169,7 +184,7 @@ class PersonalizedInsightPipeline:
             company_profile=company,
             user_query=user_query,
             related_companies=related_companies,
-            top_k=20
+            top_k=max(20, window_size)
         )
 
         bank_reports = self.fetch_bank_reports()
@@ -179,8 +194,8 @@ class PersonalizedInsightPipeline:
             documents=candidate_docs,
             company=company,
             bank_reports=bank_reports,
-            top_k=top_n_insights
-        )
+            top_k=window_size
+        )[offset:window_size]
 
         insights = []
         traces = []
@@ -191,6 +206,8 @@ class PersonalizedInsightPipeline:
         def _process_one_doc(item):
             idx, doc = item
             doc_id = doc.get("document_id")
+            if not isinstance(doc_id, str) or not doc_id.strip():
+                raise ValueError("document_id is required for insight identity")
             step_start = time.time()
 
             bank_stance = self.bank_retriever.retrieve_relevant_bank_stance(
@@ -223,7 +240,7 @@ class PersonalizedInsightPipeline:
                 cited_document_ids=[doc_id]
             )
 
-            insight_id = str(uuid.uuid4())
+            insight_id = make_insight_id(company_id, doc_id)
             insight_data["id"] = insight_id
             insight_data["document_id"] = doc_id
             insight_data["relevance_score"] = doc.get("relevance_score")

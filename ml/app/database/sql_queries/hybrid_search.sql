@@ -102,5 +102,5 @@ LEFT JOIN vector_candidates vc ON vc.id = a.id
 LEFT JOIN okved_candidates oc ON oc.id = a.id
 LEFT JOIN graph_candidates gc ON gc.id = a.id
 LEFT JOIN fts_candidates fc ON fc.id = a.id
-ORDER BY rrf_score DESC
+ORDER BY rrf_score DESC, d.id ASC
 LIMIT %s;
