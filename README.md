@@ -539,6 +539,13 @@ docker compose up -d --build
 docker compose ps
 ```
 
+> [!NOTE]
+> **Отказоустойчивое подключение к LLM API-шлюзам (Multi-Gateway Failover):**
+> В проекте (`ml/app/ai/gateway.py`, `.env.example`, `compose.yaml`) сконфигурированы **оба хостинга** API-шлюза хакатона:
+> 1. **Основной шлюз:** `https://changellenge.up.railway.app/v1` (`LLM_BASE_URL`)
+> 2. **Резервный шлюз (российский хостинг):** `https://api.alfahack-gateway26.ru/v1` (`LLM_FALLBACK_BASE_URL`)
+> Клиент автоматически пробует основной шлюз, а при сетевых сбоях, таймаутах или HTTP 5xx прозрачно переключается на резервный адрес без прерывания работы сервисов.
+
 Сервисы будут доступны:
 - **Go Backend API:** `http://localhost:8080`
 - **ML & Analytics Engine:** `http://localhost:8000`

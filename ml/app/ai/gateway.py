@@ -49,9 +49,12 @@ def get_api_key() -> Optional[str]:
 
 def get_base_urls() -> List[str]:
     configured = os.environ.get("LLM_BASE_URL")
+    configured_fallback = os.environ.get("LLM_FALLBACK_BASE_URL")
     urls = []
     if configured:
         urls.append(configured.rstrip("/"))
+    if configured_fallback and configured_fallback.rstrip("/") not in urls:
+        urls.append(configured_fallback.rstrip("/"))
     for u in [DEFAULT_PRIMARY_BASE_URL, DEFAULT_FALLBACK_BASE_URL]:
         if u not in urls:
             urls.append(u)

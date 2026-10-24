@@ -36,6 +36,7 @@ services:
       EMBEDDING_MODEL: "text-embedding-3-small"
       LLM_API_KEY: "${LLM_API_KEY:-sk-YJkUhu8medmTENALbK1DXg}"
       LLM_BASE_URL: "${LLM_BASE_URL:-https://changellenge.up.railway.app/v1}"
+      LLM_FALLBACK_BASE_URL: "${LLM_FALLBACK_BASE_URL:-https://api.alfahack-gateway26.ru/v1}"
       BACKEND_GRPC_ADDR: "backend:50051"
       ANALYTICS_DIR: "/app/data/analytics"
     volumes:
@@ -64,6 +65,7 @@ services:
       EMBEDDING_MODEL: "text-embedding-3-small"
       LLM_API_KEY: "${LLM_API_KEY:-sk-YJkUhu8medmTENALbK1DXg}"
       LLM_BASE_URL: "${LLM_BASE_URL:-https://changellenge.up.railway.app/v1}"
+      LLM_FALLBACK_BASE_URL: "${LLM_FALLBACK_BASE_URL:-https://api.alfahack-gateway26.ru/v1}"
     depends_on:
       postgres:
         condition: service_healthy
