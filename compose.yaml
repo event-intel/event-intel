@@ -131,6 +131,14 @@ services:
       company-seeder:
         condition: service_completed_successfully
 
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: event_intel_frontend
+    ports:
+      - "3000:80"
+
 volumes:
   app-db-data-auth-stub:
   auth-stub-data:
