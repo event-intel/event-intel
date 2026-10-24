@@ -170,3 +170,67 @@ func (r *PostgresRepository) ListByCompany(ctx context.Context, companyID string
 	}
 	return cards, hasMore, nil
 }
+
+func (r *PostgresRepository) PersistPersonalizedCache(ctx context.Context, companyID string, userID uuid.UUID, queryHash string, insightID uuid.UUID) error {
+	query := `
+		INSERT INTO personalized_insight_cache (insight_id, company_id, user_id, query_hash)
+		VALUES ($1, $2, $3, $4)
+		ON CONFLICT DO NOTHING`
+
+	_, err := r.pool.Exec(ctx, query, insightID, companyID, userID, queryHash)
+	return err
+}
+
+func (r *PostgresRepository) ListPersonalized(ctx context.Context, companyID string, userID uuid.UUID, queryHash string, offset, limit int) ([]InsightCard, bool, error) {
+	query := `
+		SELECT i.id, i.company_id, i.title, i.summary
+		FROM insights i
+		INNER JOIN personalized_insight_cache pc ON i.id = pc.insight_id
+		WHERE pc.company_id = $1 
+		  AND pc.user_id = $2 
+		  AND pc.query_hash = $3
+		ORDER BY pc.created_at DESC, i.id DESC
+		OFFSET $4 LIMIT $5`
+
+	rows, err := r.pool.Query(ctx, query, companyID, userID, queryHash, offset, limit+1)
+	if err != nil {
+		return nil, false, err
+	}
+	defer rows.Close()
+
+	var cards []InsightCard
+	for rows.Next() {
+		var card InsightCard
+		if err := rows.Scan(&card.ID, &card.CompanyID, &card.Title, &card.Summary); err != nil {
+			return nil, false, err
+		}
+		cards = append(cards, card)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, false, err
+	}
+
+	hasMore := len(cards) > limit
+	if hasMore {
+		cards = cards[:limit]
+	}
+	return cards, hasMore, nil
+}
+
+func (r *PostgresRepository) PrunePersonalizedCache(ctx context.Context, companyID string, userID uuid.UUID, maxCount int) error {
+	if maxCount <= 0 {
+		return nil
+	}
+
+	query := `
+		DELETE FROM personalized_insight_cache
+		WHERE id IN (
+			SELECT id FROM personalized_insight_cache
+			WHERE company_id = $1 AND user_id = $2
+			ORDER BY created_at ASC
+			OFFSET $3
+		)`
+
+	_, err := r.pool.Exec(ctx, query, companyID, userID, maxCount)
+	return err
+}

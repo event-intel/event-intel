@@ -2,10 +2,13 @@ package feed
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"strings"
 
 	agentpb "github.com/event-intel/event-intel/backend/internal/mlclient/pb"
@@ -32,6 +35,10 @@ type Repository interface {
 	Upsert(ctx context.Context, insight Insight) error
 	PruneToLimit(ctx context.Context, companyID string, maxCount int) error
 	ListByCompany(ctx context.Context, companyID string, offset, limit int) ([]InsightCard, bool, error)
+
+	PersistPersonalizedCache(ctx context.Context, companyID string, userID uuid.UUID, queryHash string, insightID uuid.UUID) error
+	ListPersonalized(ctx context.Context, companyID string, userID uuid.UUID, queryHash string, offset, limit int) ([]InsightCard, bool, error)
+	PrunePersonalizedCache(ctx context.Context, companyID string, userID uuid.UUID, maxCount int) error
 }
 
 type MLClient interface {
@@ -46,6 +53,11 @@ type Service struct {
 
 func NewService(repo Repository, access CompanyAccess, ml MLClient) *Service {
 	return &Service{repo: repo, access: access, ml: ml}
+}
+
+func hashQuery(query string) string {
+	h := sha256.Sum256([]byte(query))
+	return hex.EncodeToString(h[:8]) // первые 8 байт = 16 hex символов
 }
 
 func (s *Service) List(ctx context.Context, userID uuid.UUID, companyID, userQuery, cursorText string, limit int) (Page, error) {
@@ -65,10 +77,11 @@ func (s *Service) List(ctx context.Context, userID uuid.UUID, companyID, userQue
 		return Page{}, ErrNotFound
 	}
 
+	queryHash := hashQuery(userQuery)
+
 	response, err := s.ml.PersonalizedFeed(ctx, companyID, userQuery, int32(limit+1), int32(cursor.Offset))
 	if err != nil {
-		_ = s.repo.PruneToLimit(ctx, companyID, MaxInsightsPerCompany)
-		cachedCards, hasMore, cacheErr := s.repo.ListByCompany(ctx, companyID, cursor.Offset, limit)
+		cachedCards, hasMore, cacheErr := s.repo.ListPersonalized(ctx, companyID, userID, queryHash, cursor.Offset, limit)
 		if cacheErr == nil && len(cachedCards) > 0 {
 			page := Page{Items: cachedCards}
 			if hasMore {
@@ -76,20 +89,33 @@ func (s *Service) List(ctx context.Context, userID uuid.UUID, companyID, userQue
 			}
 			return page, nil
 		}
+
 		return Page{}, fmt.Errorf("request personalized feed: %w", err)
 	}
+
 	if response == nil || (response.CompanyId != "" && response.CompanyId != companyID) {
 		return Page{}, fmt.Errorf("personalized feed returned mismatched company")
 	}
+
 	items := make([]InsightCard, 0, len(response.Insights))
 	for _, generated := range response.Insights {
 		card, err := s.persistGeneratedInsight(ctx, companyID, generated)
 		if err != nil {
 			return Page{}, err
 		}
+
+		cacheErr := s.repo.PersistPersonalizedCache(ctx, companyID, userID, queryHash, card.ID)
+		if cacheErr != nil {
+			log.Printf("failed to persist personalized cache: %v", cacheErr)
+		}
+
 		items = append(items, card)
 	}
+
 	_ = s.repo.PruneToLimit(ctx, companyID, MaxInsightsPerCompany)
+
+	_ = s.repo.PrunePersonalizedCache(ctx, companyID, userID, MaxInsightsPerCompany)
+
 	page := Page{Items: items}
 	if len(items) > limit {
 		page.Items = items[:limit]
