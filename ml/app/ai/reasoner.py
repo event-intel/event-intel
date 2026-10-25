@@ -104,6 +104,10 @@ class InsightReasoner:
     
     def _build_user_prompt(self, company_context_str: str, document: Dict[str, Any], bank_stance: Optional[Dict[str, Any]], ranking_features: Optional[Dict[str, float]]) -> str:
         # ... код промпта ...
+        summary = document.get("summary")
+        if not isinstance(summary, str) or not summary.strip():
+            raise ValueError("Document summary is required to generate an insight.")
+
         bank_text = "Нет прямого отчета."
         if bank_stance:
             bank_text = f"Отчет: {bank_stance.get('report_title')}\nПозиция: {bank_stance.get('bank_official_stance')}"
@@ -111,7 +115,7 @@ class InsightReasoner:
         features_str = json.dumps(ranking_features or {}, ensure_ascii=False)
         return (
             f"=== ПРОФИЛЬ КЛИЕНТА ===\n{company_context_str}\n\n"
-            f"=== СОБЫТИЕ ===\nЗаголовок: {document.get('title')}\nТекст:\n{document.get('raw_text')}\n\n"
+            f"=== СОБЫТИЕ ===\nЗаголовок: {document.get('title')}\nСводка документа:\n{summary.strip()}\n\n"
             f"=== ПОЗИЦИЯ БАНКА ===\n{bank_text}\n\n"
             f"=== РАНЖИРОВАНИЕ ===\n{features_str}\n\n"
             f"Сформируй инсайт строго по JSON-схеме."
