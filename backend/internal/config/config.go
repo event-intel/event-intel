@@ -8,6 +8,7 @@ type Config struct {
 	DatabaseURL     string
 	HTTPAddr        string
 	MLGRPCAddr      string
+	MLHTTPAddr      string
 	CompanyGRPCAddr string
 	CookieSecure    bool
 }
@@ -26,6 +27,12 @@ func Load() (Config, error) {
 	if mlGRPCAddr == "" {
 		mlGRPCAddr = "ml:50052"
 	}
+	// HTTP-адрес ML для SSE-стриминга чата. Пустое значение отключает
+	// стриминг (чат работает по синхронному gRPC-контракту).
+	mlHTTPAddr := os.Getenv("ML_HTTP_ADDR")
+	if mlHTTPAddr == "" {
+		mlHTTPAddr = "http://ml:8000"
+	}
 	companyGRPCAddr := os.Getenv("COMPANY_GRPC_ADDR")
 	if companyGRPCAddr == "" {
 		companyGRPCAddr = ":50051"
@@ -36,6 +43,7 @@ func Load() (Config, error) {
 		DatabaseURL:     databaseURL,
 		HTTPAddr:        addr,
 		MLGRPCAddr:      mlGRPCAddr,
+		MLHTTPAddr:      mlHTTPAddr,
 		CompanyGRPCAddr: companyGRPCAddr,
 		CookieSecure:    cookieSecure,
 	}, nil

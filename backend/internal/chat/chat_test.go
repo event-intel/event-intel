@@ -110,10 +110,10 @@ func (r *chatTestRepository) ListMessages(_ context.Context, threadID uuid.UUID,
 	return res, hasMore, nil
 }
 
-func (r *chatTestRepository) SaveExchange(_ context.Context, userMsg, assistantMsg Message) error {
+func (r *chatTestRepository) SaveMessage(_ context.Context, msg Message) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.messages[userMsg.ThreadID] = append(r.messages[userMsg.ThreadID], userMsg, assistantMsg)
+	r.messages[msg.ThreadID] = append(r.messages[msg.ThreadID], msg)
 	return nil
 }
 

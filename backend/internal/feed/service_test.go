@@ -163,7 +163,7 @@ func (c *testMLClient) PersonalizedFeed(_ context.Context, _ string, _ string, t
 	return c.response, nil
 }
 
-func TestListUsesMLPaginationAndPersistsInsightIdentity(t *testing.T) {
+func TestListPersistsInsightIdentityAndServesSecondPageFromCache(t *testing.T) {
 	companyID := "U_67"
 	ml := &testMLClient{response: &agentpb.PersonalizedFeedResponse{
 		CompanyId: companyID,
@@ -189,14 +189,66 @@ func TestListUsesMLPaginationAndPersistsInsightIdentity(t *testing.T) {
 	if stored.EventFacts != "Fact 1" || stored.DocumentID != "doc-1" || stored.Title != "First" {
 		t.Fatalf("stored insight identity = %+v", stored)
 	}
+	firstPageID := page.Items[0].ID
 
-	ml.response.Insights = []*agentpb.BusinessInsight{{Id: "ml-2", DocumentId: "doc-2", Title: "Second", EventFacts: "Fact 2"}}
+	// Вторая страница отдаётся из персонального кеша: повторного вызова ML нет.
+	// Раньше offset пробрасывался в ML и каждая страница перегенерировала ленту
+	// (десятки секунд LLM на каждый «показать ещё»). Теперь ML отвечает только
+	// когда кеш исчерпан — см. TestListPassesOffsetToMLWhenCacheExhausted.
+	ml.response.Insights = nil // вызов ML вернул бы пустую страницу — тест бы упал
 	page, err = service.List(context.Background(), uuid.New(), companyID, "query", page.NextCursor, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(page.Items) != 1 || page.NextCursor != "" || ml.offset != 1 {
-		t.Fatalf("second page = %+v, ML offset = %d", page, ml.offset)
+	if len(page.Items) != 1 || page.NextCursor != "" {
+		t.Fatalf("second page = %+v, want one cached item without cursor", page)
+	}
+	if ml.topN != 2 || ml.offset != 0 {
+		t.Fatalf("ML was called again: pagination = (%d, %d), want untouched (2, 0)", ml.topN, ml.offset)
+	}
+	// Вторая страница продолжает нумерацию: это второй инсайт ML, не первый.
+	if page.Items[0].ID == firstPageID {
+		t.Fatal("second page repeats the first insight — pagination order broken")
+	}
+	stored = repo.items[page.Items[0].ID]
+	if stored.EventFacts != "Fact 2" || stored.DocumentID != "doc-2" || stored.Title != "Second" {
+		t.Fatalf("cached insight identity = %+v", stored)
+	}
+}
+
+func TestListPassesOffsetToMLWhenCacheExhausted(t *testing.T) {
+	companyID := "U_67"
+	userID := uuid.New()
+	cachedID := uuid.New()
+	repo := &testRepository{
+		items: map[uuid.UUID]Insight{
+			cachedID: {ID: cachedID, CompanyID: companyID, Title: "Cached", EventFacts: "Fact 1"},
+		},
+		personalizedCache: map[string]map[int]uuid.UUID{
+			hashQuery("query"): {0: cachedID}, // позиция 1 не закеширована
+		},
+	}
+	ml := &testMLClient{response: &agentpb.PersonalizedFeedResponse{
+		CompanyId: companyID,
+		Insights: []*agentpb.BusinessInsight{
+			{Id: "ml-2", DocumentId: "doc-2", Title: "Second", EventFacts: "Fact 2"},
+		},
+	}}
+	service := NewService(repo, testAccess{allowed: map[string]bool{companyID: true}}, ml)
+
+	cursor := encodeCursor(Cursor{Offset: 1})
+	page, err := service.List(context.Background(), userID, companyID, "query", cursor, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Items) != 1 || page.NextCursor != "" {
+		t.Fatalf("page = %+v, want one item without cursor", page)
+	}
+	if ml.topN != 2 || ml.offset != 1 {
+		t.Fatalf("ML pagination = (%d, %d), want (2, 1): exhausted cache must fall through to ML", ml.topN, ml.offset)
+	}
+	if page.Items[0].ID == cachedID {
+		t.Fatal("expected freshly generated insight, got cached one")
 	}
 }
 

@@ -19,7 +19,7 @@ type Repository interface {
 	GetOrCreateThread(context.Context, uuid.UUID, uuid.UUID, uuid.UUID, time.Time) (Thread, bool, error)
 	GetThreadForUser(context.Context, uuid.UUID, uuid.UUID) (ThreadRecord, error)
 	ListMessages(ctx context.Context, threadID uuid.UUID, offset, limit int) ([]Message, bool, error)
-	SaveExchange(ctx context.Context, userMsg, assistantMsg Message) error
+	SaveMessage(ctx context.Context, msg Message) error
 	CountMessages(ctx context.Context, threadID uuid.UUID) (int, error)
 }
 
@@ -35,10 +35,10 @@ func (r *PostgresRepository) GetOrCreateThread(ctx context.Context, id, userID, 
 	var thread Thread
 	var created bool
 	err := r.pool.QueryRow(ctx, `
-		INSERT INTO chat_threads (id, user_id, insight_id, created_at)
-		VALUES ($1, $2, $3, $4)
-		ON CONFLICT (user_id, insight_id) DO UPDATE SET insight_id = EXCLUDED.insight_id
-		RETURNING id, insight_id, created_at, (xmax = 0)`, id, userID, insightID, createdAt,
+        INSERT INTO chat_threads (id, user_id, insight_id, created_at)
+        VALUES ($1, $2, $3, $4)
+        ON CONFLICT (user_id, insight_id) DO UPDATE SET insight_id = EXCLUDED.insight_id
+        RETURNING id, insight_id, created_at, (xmax = 0)`, id, userID, insightID, createdAt,
 	).Scan(&thread.ID, &thread.InsightID, &thread.CreatedAt, &created)
 	return thread, created, err
 }
@@ -46,10 +46,10 @@ func (r *PostgresRepository) GetOrCreateThread(ctx context.Context, id, userID, 
 func (r *PostgresRepository) GetThreadForUser(ctx context.Context, threadID, userID uuid.UUID) (ThreadRecord, error) {
 	var thread ThreadRecord
 	err := r.pool.QueryRow(ctx, `
-		SELECT t.id, t.insight_id, t.created_at, i.company_id
-		FROM chat_threads t
-		JOIN insights i ON i.id = t.insight_id
-		WHERE t.id = $1 AND t.user_id = $2`, threadID, userID,
+        SELECT t.id, t.insight_id, t.created_at, i.company_id
+        FROM chat_threads t
+        JOIN insights i ON i.id = t.insight_id
+        WHERE t.id = $1 AND t.user_id = $2`, threadID, userID,
 	).Scan(&thread.ID, &thread.InsightID, &thread.CreatedAt, &thread.CompanyID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ThreadRecord{}, ErrNotFound
@@ -62,11 +62,11 @@ func (r *PostgresRepository) ListMessages(ctx context.Context, threadID uuid.UUI
 		limit = DefaultLimit
 	}
 	query := `
-		SELECT id, thread_id, role, content, created_at
-		FROM chat_messages
-		WHERE thread_id = $1
-		ORDER BY created_at ASC, id ASC
-		LIMIT $2 OFFSET $3`
+        SELECT id, thread_id, role, content, created_at
+        FROM chat_messages
+        WHERE thread_id = $1
+        ORDER BY created_at ASC, id ASC
+        LIMIT $2 OFFSET $3`
 
 	rows, err := r.pool.Query(ctx, query, threadID, limit+1, offset)
 	if err != nil {
@@ -93,25 +93,14 @@ func (r *PostgresRepository) ListMessages(ctx context.Context, threadID uuid.UUI
 	return messages, hasMore, nil
 }
 
-func (r *PostgresRepository) SaveExchange(ctx context.Context, userMsg, assistantMsg Message) error {
-	tx, err := r.pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(ctx)
-
-	insertQuery := `
-		INSERT INTO chat_messages (id, thread_id, role, content, created_at)
-		VALUES ($1, $2, $3, $4, $5)`
-
-	if _, err := tx.Exec(ctx, insertQuery, userMsg.ID, userMsg.ThreadID, userMsg.Role, userMsg.Content, userMsg.CreatedAt); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(ctx, insertQuery, assistantMsg.ID, assistantMsg.ThreadID, assistantMsg.Role, assistantMsg.Content, assistantMsg.CreatedAt); err != nil {
-		return err
-	}
-
-	return tx.Commit(ctx)
+// SaveMessage вставляет одно сообщение. Пользовательское сообщение сохраняется
+// ДО генерации ответа: сбой/прерывание LLM не должен терять ввод пользователя.
+func (r *PostgresRepository) SaveMessage(ctx context.Context, msg Message) error {
+	_, err := r.pool.Exec(ctx, `
+        INSERT INTO chat_messages (id, thread_id, role, content, created_at)
+        VALUES ($1, $2, $3, $4, $5)`,
+		msg.ID, msg.ThreadID, msg.Role, msg.Content, msg.CreatedAt)
+	return err
 }
 
 func (r *PostgresRepository) CountMessages(ctx context.Context, threadID uuid.UUID) (int, error) {

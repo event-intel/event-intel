@@ -6,6 +6,19 @@ from .models import InsightResponse # Импортируем новую моде
 
 logger = logging.getLogger("agent.reasoner")
 
+# Потолок длины JSON-инсайта: длина ответа напрямую определяет latency генерации.
+# Дефолт 8192 позволял модели «растекаться» — инсайт в 5-8К токенов генерировался
+# минутами и не влезал в бюджет ленты. 1600 хватает на полный JSON-инсайт.
+DEFAULT_INSIGHT_MAX_TOKENS = 1600
+
+
+def insight_max_tokens() -> int:
+    try:
+        value = int(os.environ.get("INSIGHT_MAX_TOKENS", "") or DEFAULT_INSIGHT_MAX_TOKENS)
+    except ValueError:
+        return DEFAULT_INSIGHT_MAX_TOKENS
+    return value if value >= 400 else DEFAULT_INSIGHT_MAX_TOKENS
+
 class InsightReasoner:
     DEFAULT_MODEL = os.environ.get("REASONER_LLM_MODEL") or os.environ.get("LLM_MODEL") or "deepseek/deepseek-v4.1-flash"
 
@@ -20,9 +33,9 @@ class InsightReasoner:
         bank_stance: Optional[Dict[str, Any]] = None,
         ranking_features: Optional[Dict[str, float]] = None
     ) -> Tuple[Dict[str, Any], int, Dict[str, Any]]:
-        
+
         try:
-            from .gateway import create_chat_completion
+            from .gateway import create_chat_completion, estimate_tokens
 
             system_prompt = self._build_system_prompt()
             user_prompt = self._build_user_prompt(
@@ -39,10 +52,12 @@ class InsightReasoner:
                 ],
                 model=self.model_name,
                 temperature=0.15,
-                response_format={"type": "json_object"}
+                response_format={"type": "json_object"},
+                max_tokens=insight_max_tokens(),
+                timeout=30.0  # одна попытка на гейтвей; 2 гейтвея ≤ ~60с < Go-таймаута ленты 120с
             )
 
-            tokens_used = 850
+            tokens_used = estimate_tokens(system_prompt + user_prompt + content)
             
             # Строгая валидация через Pydantic
             try:

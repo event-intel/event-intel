@@ -9,6 +9,7 @@ import time
 import json
 import uuid
 import logging
+from concurrent.futures import ThreadPoolExecutor, as_completed, TimeoutError as FuturesTimeoutError
 from typing import Dict, Any, List, Optional, Tuple
 
 from ..clients.company_client import BackendCompanyClient
@@ -18,9 +19,32 @@ from ..search.hybrid_search import HybridSearchEngine
 from ..search.reranker import FeatureRanker
 from ..search.bank_retriever import BankAnalyticsRetriever
 from .context import ClientContextExtractor
-from ..database.connection import get_db_connection, get_all_in_memory_documents, load_sql
+from ..database.connection import get_thread_connection, get_all_in_memory_documents, load_sql
 
 logger = logging.getLogger("pipeline.agent_generator")
+
+# Жёсткий потолок LLM-генераций на один запрос: каждая генерация — отдельный
+# вызов LLM (10-90с). Раньше Go запрашивал top_n=21 → 21 вызов подряд → 504.
+DEFAULT_MAX_TOP_N_INSIGHTS = 5
+
+# Бюджет всего запроса ленты на стороне ML (сек). Документы, не успевшие
+# сгенерироваться до дедлайна, пропускаются: лучше вернуть 3 из 5 инсайтов
+# вовремя, чем все 5 — но после таймаута Go (504, лента вообще не показывается).
+DEFAULT_FEED_BUDGET_SECONDS = 70.0
+
+
+def feed_budget_seconds() -> float:
+    try:
+        value = float(os.environ.get("FEED_GENERATION_BUDGET", "") or DEFAULT_FEED_BUDGET_SECONDS)
+    except ValueError:
+        return DEFAULT_FEED_BUDGET_SECONDS
+    return value if value >= 10.0 else 10.0
+
+
+class CompanyNotFoundError(Exception):
+    """Компании нет в БД бэкенда — НЕ то же самое, что «нет документов».
+    Отдельный тип позволяет gRPC-слою вернуть NOT_FOUND, а фронтенду —
+    показать «компания не найдена» вместо пустой ленты."""
 
 
 def make_insight_id(company_id: str, document_id: str) -> str:
@@ -54,12 +78,14 @@ class PersonalizedInsightPipeline:
         self.reasoner = InsightReasoner()
 
     def get_connection(self):
-        if self._conn is None or (hasattr(self._conn, "closed") and self._conn.closed):
-            self._conn = get_db_connection()
-            if self._conn:
-                self.search_engine.set_connection(self._conn)
-                self.bank_retriever.set_connection(self._conn)
-        return self._conn
+        # Строго thread-local: экземпляр пайплайна один (создан в server.py /
+        # grpc_server.py), а вызовы приходят из разных потоков gRPC-пула.
+        # Разделяемый self._conn вызывал гонки транзакций между воркерами.
+        conn = get_thread_connection()
+        if conn is not None and conn is not self._conn:
+            # Только для обратной совместимости отладочных обращений к self._conn.
+            self._conn = conn
+        return conn
 
     def fetch_company_profile(self, company_id: str) -> Optional[Dict[str, Any]]:
         """Запрашивает профиль компании у Go-бэкенда через gRPC-клиент."""
@@ -169,12 +195,23 @@ class PersonalizedInsightPipeline:
             raise ValueError("top_n_insights must be positive")
         if offset < 0:
             raise ValueError("offset must be non-negative")
+
+        max_top_n = DEFAULT_MAX_TOP_N_INSIGHTS
+        try:
+            max_top_n = int(os.environ.get("MAX_TOP_N_INSIGHTS", "") or DEFAULT_MAX_TOP_N_INSIGHTS)
+        except ValueError:
+            pass
+        if max_top_n < 1:
+            max_top_n = DEFAULT_MAX_TOP_N_INSIGHTS
+        if top_n_insights > max_top_n:
+            logger.info("top_n_insights %d capped to %d to keep latency within budget", top_n_insights, max_top_n)
+            top_n_insights = max_top_n
         window_size = offset + top_n_insights
 
         # Шаг 1: Загрузка профиля компании и связей у бэкенда через gRPC
         company = self.fetch_company_profile(company_id)
         if not company:
-            return {"status": "error", "message": f"Компания {company_id} не найдена."}
+            raise CompanyNotFoundError(f"Компания {company_id} не найдена.")
 
         related_companies = self.company_client.get_related_companies(company_id)
         company_context_str = self.extractor.format_company_context(company)
@@ -199,6 +236,7 @@ class PersonalizedInsightPipeline:
 
         insights = []
         traces = []
+        failed_docs = []
 
         # Шаг 4: Агентная генерация для Top новостей (параллельно через ThreadPoolExecutor)
         from concurrent.futures import ThreadPoolExecutor
@@ -212,7 +250,7 @@ class PersonalizedInsightPipeline:
 
             bank_stance = self.bank_retriever.retrieve_relevant_bank_stance(
                 news_title=doc.get("title", ""),
-                news_text=doc.get("raw_text", ""),
+                news_text=doc.get("raw_text") or doc.get("summary", ""),
                 category=doc.get("category", "")
             )
 
@@ -249,12 +287,58 @@ class PersonalizedInsightPipeline:
             insight_data["messages"] = []
             return insight_data, trace_id
 
+        def _safe_process_one_doc(item):
+            # Отказ одного документа (сбой LLM, битый JSON) не должен ронять
+            # весь запрос ленты — пропускаем и отдаём остальные.
+            try:
+                return _process_one_doc(item)
+            except Exception as e:
+                doc_id = item[1].get("document_id") if len(item) > 1 else "?"
+                logger.error("Insight generation failed for document %s: %s", doc_id, e)
+                failed_docs.append(str(doc_id))
+                return None
+
         if ranked_docs:
             workers = min(len(ranked_docs), 4)
-            with ThreadPoolExecutor(max_workers=workers) as executor:
-                for ins, tr in executor.map(_process_one_doc, enumerate(ranked_docs, start=1)):
-                    insights.append(ins)
-                    traces.append(tr)
+            budget = feed_budget_seconds()
+            executor = ThreadPoolExecutor(max_workers=workers)
+            futures = {
+                executor.submit(_safe_process_one_doc, item): item
+                for item in enumerate(ranked_docs, start=1)
+            }
+            results_by_index: Dict[int, Optional[Tuple[Dict[str, Any], str]]] = {}
+            timed_out = False
+            try:
+                # as_completed с общим дедлайном: результаты собираем по мере готовности,
+                # порядок итоговой ленты восстанавливаем по исходному ранжированию.
+                for future in as_completed(futures, timeout=budget):
+                    idx = futures[future][0]
+                    results_by_index[idx] = future.result()
+            except FuturesTimeoutError:
+                timed_out = True
+                for future, item in futures.items():
+                    if item[0] not in results_by_index:
+                        doc_id = item[1].get("document_id") if len(item) > 1 else "?"
+                        failed_docs.append(str(doc_id))
+                logger.warning(
+                    "Feed budget %.0fs exhausted: %d/%d documents skipped to keep the response bounded",
+                    budget, len(failed_docs), len(ranked_docs)
+                )
+            finally:
+                # Не ждём зависшие генерации: их результаты уже не попадут в ответ.
+                executor.shutdown(wait=False, cancel_futures=True)
+
+            for idx in sorted(results_by_index):
+                item = results_by_index[idx]
+                if item is None:
+                    continue
+                ins, tr = item
+                insights.append(ins)
+                traces.append(tr)
+
+        if failed_docs and not timed_out:
+            logger.warning("Feed generation: %d/%d documents failed and were skipped: %s",
+                           len(failed_docs), len(ranked_docs), failed_docs)
 
         total_elapsed_ms = int((time.time() - start_time) * 1000)
 

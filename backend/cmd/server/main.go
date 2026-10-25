@@ -60,7 +60,7 @@ func main() {
 	feedService := feed.NewService(feed.NewPostgresRepository(pool), access, mlClient)
 	feedHandler := feed.NewHandler(feedService)
 
-	chatService := chat.NewService(chat.NewPostgresRepository(pool), feedService, access, chat.NewMLConversation(mlClient))
+	chatService := chat.NewService(chat.NewPostgresRepository(pool), feedService, access, chat.NewMLConversation(mlClient), chat.NewMLStreamClient(cfg.MLHTTPAddr))
 	chatHandler := chat.NewHandler(chatService)
 
 	// 4. HTTP Router

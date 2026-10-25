@@ -20,6 +20,11 @@ const (
 	MaxMessageRunes      = 4000
 	MaxAnswerRunes       = 16000
 	MaxMessagesPerThread = 20
+	// Сколько последних сообщений уходит в LLM-контекст.
+	// 50 сообщений раздували промпт и замедляли генерацию.
+	MaxHistoryMessages = 8
+	// Столько сообщений читаем из БД, чтобы взять последние MaxHistoryMessages.
+	MaxHistoryFetch = 100
 )
 
 var (
@@ -69,11 +74,18 @@ type Service struct {
 	insights     InsightProvider
 	access       CompanyAccess
 	conversation Conversation
-	now          func() time.Time
+	// stream — опциональный потоковый генератор (SSE). nil ⇒ чат работает
+	// по синхронному контракту через conversation.Generate.
+	stream StreamGenerator
+	now    func() time.Time
 }
 
-func NewService(repo Repository, insights InsightProvider, access CompanyAccess, conversation Conversation) *Service {
-	return &Service{repo: repo, insights: insights, access: access, conversation: conversation, now: time.Now}
+func NewService(repo Repository, insights InsightProvider, access CompanyAccess, conversation Conversation, streamers ...StreamGenerator) *Service {
+	var stream StreamGenerator
+	if len(streamers) > 0 {
+		stream = streamers[0]
+	}
+	return &Service{repo: repo, insights: insights, access: access, conversation: conversation, stream: stream, now: time.Now}
 }
 
 func (s *Service) GetOrCreate(ctx context.Context, userID, insightID uuid.UUID) (Thread, bool, error) {
@@ -142,7 +154,15 @@ func (s *Service) AddMessage(ctx context.Context, userID, threadID uuid.UUID, co
 		return Exchange{}, fmt.Errorf("load insight: %w", err)
 	}
 
-	history, _, _ := s.repo.ListMessages(ctx, threadID, 0, 50)
+	fullHistory, _, _ := s.repo.ListMessages(ctx, threadID, 0, MaxHistoryFetch)
+	history := trimHistory(fullHistory, MaxHistoryMessages)
+
+	// Сначала персистим сообщение пользователя: сбой LLM не должен терять ввод.
+	userMsg := Message{ID: uuid.New(), ThreadID: threadID, Role: "user", Content: content, CreatedAt: s.now().UTC()}
+	if err := s.repo.SaveMessage(ctx, userMsg); err != nil {
+		return Exchange{}, fmt.Errorf("save user chat message to db: %w", err)
+	}
+
 	answer, err := s.conversation.Generate(ctx, insight, threadID, content, history)
 	if err != nil {
 		return Exchange{}, fmt.Errorf("generate answer: %w", err)
@@ -151,18 +171,24 @@ func (s *Service) AddMessage(ctx context.Context, userID, threadID uuid.UUID, co
 	if answer == "" || !utf8.ValidString(answer) || utf8.RuneCountInString(answer) > MaxAnswerRunes {
 		return Exchange{}, fmt.Errorf("generate answer: invalid generator output")
 	}
-	now := s.now().UTC()
-	userMsg := Message{ID: uuid.New(), ThreadID: threadID, Role: "user", Content: content, CreatedAt: now}
-	assistantMsg := Message{ID: uuid.New(), ThreadID: threadID, Role: "assistant", Content: answer, CreatedAt: now.Add(time.Microsecond)}
+	assistantMsg := Message{ID: uuid.New(), ThreadID: threadID, Role: "assistant", Content: answer, CreatedAt: userMsg.CreatedAt.Add(time.Microsecond)}
 
-	if err := s.repo.SaveExchange(ctx, userMsg, assistantMsg); err != nil {
-		return Exchange{}, fmt.Errorf("save chat exchange to db: %w", err)
+	if err := s.repo.SaveMessage(ctx, assistantMsg); err != nil {
+		return Exchange{}, fmt.Errorf("save assistant chat message to db: %w", err)
 	}
 
 	return Exchange{
 		User:      userMsg,
 		Assistant: assistantMsg,
 	}, nil
+}
+
+// trimHistory оставляет последние max сообщений (ListMessages возвращает ASC-порядок).
+func trimHistory(history []Message, max int) []Message {
+	if len(history) <= max {
+		return history
+	}
+	return history[len(history)-max:]
 }
 
 func (s *Service) authorizeThread(ctx context.Context, userID, threadID uuid.UUID) (ThreadRecord, error) {
