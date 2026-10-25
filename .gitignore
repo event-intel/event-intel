@@ -3,3 +3,5 @@ data
 __pycache__/
 *.pyc
 .env
+backend/internal/chat/chat_local_test.go
+ml/app/etl/test_publication_dates_local.py

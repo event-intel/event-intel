@@ -31,6 +31,7 @@ var (
 	ErrNotFound            = errors.New("not found")
 	ErrInvalidInput        = errors.New("invalid input")
 	ErrMessageLimitReached = errors.New("message limit reached: max 20 messages per chat thread")
+	ErrThreadBusy          = errors.New("chat thread is processing another message")
 )
 
 type Thread struct {
@@ -58,7 +59,7 @@ type Exchange struct {
 }
 
 type Conversation interface {
-	Generate(ctx context.Context, insight feed.Insight, conversationID uuid.UUID, message string, history []Message) (string, error)
+	Generate(ctx context.Context, insight feed.Insight, message string, history []Message) (string, error)
 }
 
 type InsightProvider interface {
@@ -136,14 +137,6 @@ func (s *Service) AddMessage(ctx context.Context, userID, threadID uuid.UUID, co
 	thread, err := s.authorizeThread(ctx, userID, threadID)
 	if err != nil {
 		return Exchange{}, err
-	}
-
-	count, err := s.repo.CountMessages(ctx, threadID)
-	if err != nil {
-		return Exchange{}, fmt.Errorf("count messages: %w", err)
-	}
-	if count >= MaxMessagesPerThread {
-		return Exchange{}, ErrMessageLimitReached
 	}
 
 	insight, err := s.insights.Get(ctx, userID, thread.InsightID)

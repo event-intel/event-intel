@@ -12,5 +12,6 @@ grpcio-tools==1.84.1
 protobuf==7.35.1
 numpy>=1.24.0
 pypdf>=4.0.0
+beautifulsoup4>=4.12.0
 fastembed>=0.9.0
 beautifulsoup4>=4.12.0

@@ -4,9 +4,9 @@ INSERT INTO documents (
     title, summary, category, analytics_type, okved_codes,
     entities, macro_indicators, bank_official_stance,
     recommended_banking_products, sentiment, urgency,
-    keywords, content_hash, embedding
+    keywords, content_hash, embedding, published_at
 )
-VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
 ON CONFLICT (id) DO UPDATE SET
     title = EXCLUDED.title,
     summary = EXCLUDED.summary,
@@ -20,5 +20,6 @@ ON CONFLICT (id) DO UPDATE SET
     sentiment = EXCLUDED.sentiment,
     urgency = EXCLUDED.urgency,
     keywords = EXCLUDED.keywords,
+    published_at = EXCLUDED.published_at,
     embedding = COALESCE(EXCLUDED.embedding, documents.embedding)
 RETURNING id;

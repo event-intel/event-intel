@@ -33,9 +33,8 @@ func (p *chatTestInsights) Get(_ context.Context, _ uuid.UUID, insightID uuid.UU
 }
 
 type recordingConversation struct {
-	conversationID uuid.UUID
-	message        string
-	historyCount   int
+	message      string
+	historyCount int
 }
 
 type longConversation struct{}
@@ -46,8 +45,8 @@ func (longConversation) Generate(context.Context, feed.Insight, uuid.UUID, strin
 
 const testAnswer = "Тестовый ответ консультанта"
 
-func (c *recordingConversation) Generate(_ context.Context, _ feed.Insight, conversationID uuid.UUID, message string, history []Message) (string, error) {
-	c.conversationID, c.message = conversationID, message
+func (c *recordingConversation) Generate(_ context.Context, _ feed.Insight, message string, history []Message) (string, error) {
+	c.message = message
 	c.historyCount = len(history)
 	return testAnswer, nil
 }
@@ -58,6 +57,7 @@ type chatTestRepository struct {
 	threads   map[uuid.UUID]ThreadRecord
 	byOwner   map[[2]uuid.UUID]uuid.UUID
 	messages  map[uuid.UUID][]Message
+	locked    map[uuid.UUID]bool
 }
 
 func newChatTestRepository() *chatTestRepository {
@@ -65,6 +65,7 @@ func newChatTestRepository() *chatTestRepository {
 		threads:  make(map[uuid.UUID]ThreadRecord),
 		byOwner:  make(map[[2]uuid.UUID]uuid.UUID),
 		messages: make(map[uuid.UUID][]Message),
+		locked:   make(map[uuid.UUID]bool),
 	}
 }
 
@@ -123,6 +124,44 @@ func (r *chatTestRepository) CountMessages(_ context.Context, threadID uuid.UUID
 	return len(r.messages[threadID]), nil
 }
 
+func (r *chatTestRepository) LockThread(_ context.Context, threadID uuid.UUID) (ThreadMessageLease, bool, error) {
+	r.mu.Lock()
+	if r.locked[threadID] {
+		r.mu.Unlock()
+		return nil, false, nil
+	}
+	r.locked[threadID] = true
+	r.mu.Unlock()
+
+	return &chatTestMessageLease{repo: r, threadID: threadID}, true, nil
+}
+
+type chatTestMessageLease struct {
+	repo     *chatTestRepository
+	threadID uuid.UUID
+	once     sync.Once
+}
+
+func (l *chatTestMessageLease) CountMessages(ctx context.Context) (int, error) {
+	return l.repo.CountMessages(ctx, l.threadID)
+}
+
+func (l *chatTestMessageLease) ListMessages(ctx context.Context, offset, limit int) ([]Message, bool, error) {
+	return l.repo.ListMessages(ctx, l.threadID, offset, limit)
+}
+
+func (l *chatTestMessageLease) SaveExchange(ctx context.Context, userMsg, assistantMsg Message) error {
+	return l.repo.SaveExchange(ctx, userMsg, assistantMsg)
+}
+
+func (l *chatTestMessageLease) Release() {
+	l.once.Do(func() {
+		l.repo.mu.Lock()
+		delete(l.repo.locked, l.threadID)
+		l.repo.mu.Unlock()
+	})
+}
+
 func newChatTestService(repo *chatTestRepository, companyID string, insightID uuid.UUID, conversation Conversation) *Service {
 	repo.companyID = companyID
 	return NewService(repo,
@@ -157,8 +196,8 @@ func TestAddMessageDelegatesAndSavesToBackendDB(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if conversation.conversationID != thread.ID || conversation.message != "Что это значит?" {
-		t.Fatalf("conversation received id=%s message=%q", conversation.conversationID, conversation.message)
+	if conversation.message != "Что это значит?" {
+		t.Fatalf("conversation received message=%q", conversation.message)
 	}
 	if exchange.User.Content != "Что это значит?" || exchange.Assistant.Content != testAnswer {
 		t.Fatalf("unexpected exchange: %+v", exchange)

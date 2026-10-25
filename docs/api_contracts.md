@@ -1,7 +1,7 @@
 # Inter-Service gRPC Architecture Specification
 
 Данный документ описывает протоколы взаимодействия между **Core Bank Backend (Go)** и **ML & Personalization Engine (Python)**.
-Сервисы взаимодействуют **полностью по протоколу gRPC (Protobuf)** в обоих направлениях.
+Межсервисные вызовы используют gRPC (Protobuf). История чата хранится и авторизуется backend-сервисом; ML не предоставляет отдельный RPC для её чтения.
 
 ---
 
@@ -17,8 +17,7 @@
        |                                                                   ^
        | 1. rpc GeneratePersonalizedFeed (gRPC :50052)                    | 2. rpc GetCompanyProfile (gRPC :50051)
        | 3. rpc SendChatMessage          (gRPC :50052)                    | 4. rpc GetRelatedCompanies (gRPC :50051)
-       | 5. rpc GetChatHistory           (gRPC :50052)                    |
-       | 6. rpc GetExecutionTrace        (gRPC :50052)                    |
+       | 5. rpc GetExecutionTrace        (gRPC :50052)                    |
        v                                                                   |
 +---------------------------------------------------------------------------------------+
 |                              ML & ANALYTICS CONTAINER (Python)                        |
@@ -45,22 +44,17 @@ ML-сервис запускает gRPC-сервер `AgentService` на пор�
 Интерактивный диалог клиента с AI-ассистентом с сохранением контекста компании и экспертизы банка.
 
 * **gRPC Method:** `/agent.AgentService/SendChatMessage`
-* **Request:** `ChatQueryRequest` (`company_id`, `insight_id`, `message`, `conversation_id`, `document_id`)
+* **Request:** `ChatQueryRequest` (`company_id`, `insight_id`, `message`, `document_id`)
 * **Response:** `ChatQueryResponse` (`role`, `content`, `company_id`, `insight_id`, `messages`)
 
-### 2.3. `rpc GetChatHistory(ChatHistoryRequest) returns (ChatHistoryResponse)`
-Запрос истории сообщений по инсайту.
+История сообщений хранится в backend в `chat_threads`/`chat_messages`. Backend авторизует пользователя для thread и обслуживает историю через собственный API; thread ID не передаётся ML.
 
-* **gRPC Method:** `/agent.AgentService/GetChatHistory`
-* **Request:** `ChatHistoryRequest` (`company_id`, `insight_id`, `conversation_id`, `limit`, `offset`)
-* **Response:** `ChatHistoryResponse` (`items`, `next_offset`, `has_more`)
-
-### 2.4. `rpc GetExecutionTrace(TraceRequest) returns (TraceResponse)`
+### 2.3. `rpc GetExecutionTrace(TraceRequest) returns (TraceResponse)`
 Получение аудиторских логов и промежуточных шагов рассуждения агента.
 
 * **gRPC Method:** `/agent.AgentService/GetExecutionTrace`
 * **Request:** `TraceRequest` (`trace_id`)
-* **Response:** `TraceResponse` (`trace_id`, `step_number`, `agent_role`, `model_name`, `tokens_consumed`, `execution_time_ms`)
+* **Response:** `TraceResponse` (`trace_id`, `company_id`, `step_number`, `agent_role`, `model_name`, `input_state_json`, `output_state_json`, `tokens_consumed`, `execution_time_ms`)
 
 ---
 

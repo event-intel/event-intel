@@ -1,82 +1,70 @@
-"""
-Embedder Service for Vector Embeddings (1536 dimensions).
-Supports:
-1. Fast local neural embeddings via ONNX (fastembed multilingual model)
-   with zero-padding to 1536 dimensions for pgvector cosine-distance preservation.
-2. External OpenAI-compatible embeddings API if configured and available.
-3. Deterministic semantic feature hashing fallback.
-"""
+"""Generate 1536-dimensional embeddings with the configured OpenAI-compatible API."""
 
-import os
-import math
-import hashlib
 import logging
-from typing import List
+import os
+from typing import List, Optional
 
 logger = logging.getLogger("pipeline.embedder")
 
 EMBEDDING_DIM = 1536
-_FASTEMBED_MODEL = None
-
-
-def get_fastembed_model():
-    global _FASTEMBED_MODEL
-    if _FASTEMBED_MODEL is None:
-        try:
-            from fastembed import TextEmbedding
-            # paraphrase-multilingual-MiniLM-L12-v2: 384 dims, multilingual, fast ONNX
-            _FASTEMBED_MODEL = TextEmbedding(model_name="sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2")
-            logger.info("Initialized local multilingual ONNX TextEmbedding model.")
-        except Exception as e:
-            logger.warning("Could not initialize fastembed model: %s", e)
-            _FASTEMBED_MODEL = False
-    return _FASTEMBED_MODEL if _FASTEMBED_MODEL is not False else None
+EMBEDDING_MODEL = "text-embedding-3-small"
 
 
 class Embedder:
-    """Генератор векторных представлений текстов."""
+    """Generate vectors in the single configured embedding space."""
 
-    def __init__(self, api_key: str = None, model_name: str = "text-embedding-3-small"):
+    def __init__(
+        self,
+        api_key: Optional[str] = None,
+        model_name: str = EMBEDDING_MODEL
+    ):
+        if model_name != EMBEDDING_MODEL:
+            raise ValueError(
+                f"Only {EMBEDDING_MODEL} is supported; changing models requires a separate embedding space."
+            )
+
         self.api_key = api_key or os.environ.get("LLM_API_KEY") or os.environ.get("OPENAI_API_KEY")
         self.model_name = model_name
         self.base_url = os.environ.get("LLM_BASE_URL")
         self._client = None
+        self._client_initialization_error: Optional[Exception] = None
 
         if self.api_key:
             try:
                 from openai import OpenAI
                 self._client = OpenAI(api_key=self.api_key, base_url=self.base_url)
             except Exception as e:
-                logger.error(f"Не удалось инициализировать OpenAI клиент для эмбеддера: {e}")
-                self._client = None
-
-    @staticmethod
-    def _pad_vector(vec: List[float], target_dim: int = EMBEDDING_DIM) -> List[float]:
-        """Pads vector to target_dim preserving unit norm and cosine similarity."""
-        if len(vec) == target_dim:
-            return list(vec)
-        if len(vec) > target_dim:
-            return list(vec[:target_dim])
-        padded = list(vec) + [0.0] * (target_dim - len(vec))
-        norm = math.sqrt(sum(x * x for x in padded))
-        if norm > 0:
-            padded = [x / norm for x in padded]
-        return padded
+                self._client_initialization_error = e
+                logger.exception("Could not initialize the embeddings API client.")
 
     def embed_text(self, text: str) -> List[float]:
-        """Генерирует нормированный вектор размерности 1536 для одного текста."""
+        """Generate one 1536-dimensional vector."""
         vectors = self.embed_batch([text])
         return vectors[0]
 
     def embed_batch(self, texts: List[str]) -> List[List[float]]:
-        """
-        Генерирует батч векторных представлений:
-        1. Пробует внешний API (если задан и доступен).
-        2. Использует локальную нейросеть fastembed (мультиязычный BERT ONNX).
-        """
+        """Generate a batch using only the configured external embeddings API."""
         if not texts:
             return []
+        if not self.api_key:
+            raise RuntimeError(
+                "Embedding API credentials are required; set LLM_API_KEY or OPENAI_API_KEY."
+            )
+        if self._client is None:
+            raise RuntimeError(
+                f"Could not initialize the embeddings API client for {self.model_name}."
+            ) from self._client_initialization_error
 
+        try:
+            response = self._client.embeddings.create(
+                input=texts,
+                model=self.model_name
+            )
+        except Exception as e:
+            logger.error("Embedding API request failed for %s: %s", self.model_name, e)
+            raise RuntimeError(
+                f"Embedding API request failed for {self.model_name}."
+            ) from e
         # 1. Попытка через внешний API
         if self.api_key and self._client:
             try:
@@ -89,14 +77,18 @@ class Embedder:
                 logger.warning("External embedding API is unavailable; using local model: %s", e)
                 self._client = None
 
-        # 2. Локальная нейросеть fastembed (высокая точность семантического сравнения)
-        model = get_fastembed_model()
-        if model is not None:
-            try:
-                embeddings = list(model.embed(texts))
-                return [self._pad_vector(e) for e in embeddings]
-            except Exception as e:
-                logger.error("FastEmbed embedding failed: %s", e)
-                raise RuntimeError(f"FastEmbed embedding failed: {e}") from e
+        if len(response.data) != len(texts):
+            raise RuntimeError(
+                f"Embedding API returned {len(response.data)} vectors for {len(texts)} inputs."
+            )
 
-        raise RuntimeError("No embedding engine available. FastEmbed model is not initialized.")
+        vectors = []
+        for item in response.data:
+            if len(item.embedding) != EMBEDDING_DIM:
+                raise RuntimeError(
+                    f"Embedding API returned {len(item.embedding)} dimensions; "
+                    f"{self.model_name} must return {EMBEDDING_DIM}."
+                )
+            vectors.append(list(item.embedding))
+
+        return vectors

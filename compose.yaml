@@ -56,6 +56,8 @@ services:
       DATABASE_URL: postgres://postgres:postgres@postgres:5432/event_intel?sslmode=disable
       PORT: "8000"
       GRPC_PORT: "50052"
+      DB_POOL_MAX_CONNECTIONS: "${DB_POOL_MAX_CONNECTIONS:-10}"
+      DB_POOL_WAIT_TIMEOUT_SECONDS: "${DB_POOL_WAIT_TIMEOUT_SECONDS:-5}"
       LLM_MODEL: "${LLM_MODEL:-deepseek/deepseek-v4.1-flash}"
       ETL_LLM_MODEL: "${ETL_LLM_MODEL:-google/gemma-4-26b-a4b-it}"
       REASONER_LLM_MODEL: "${REASONER_LLM_MODEL:-deepseek/deepseek-v4.1-flash}"
@@ -96,6 +98,8 @@ services:
     environment:
       DATABASE_URL: "postgresql://postgres:postgres@postgres:5432/event_intel?sslmode=disable"
       NEWS_POLL_INTERVAL_SECONDS: "${NEWS_POLL_INTERVAL_SECONDS:-3600}"
+      DB_POOL_MAX_CONNECTIONS: "${DB_POOL_MAX_CONNECTIONS:-10}"
+      DB_POOL_WAIT_TIMEOUT_SECONDS: "${DB_POOL_WAIT_TIMEOUT_SECONDS:-5}"
       ANALYTICS_DIR: "/app/data/analytics"
       LLM_MODEL: "${LLM_MODEL:-deepseek/deepseek-v4.1-flash}"
       ETL_LLM_MODEL: "${ETL_LLM_MODEL:-google/gemma-4-26b-a4b-it}"

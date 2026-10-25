@@ -13,10 +13,9 @@ import (
 
 type testAgentServer struct {
 	agentpb.UnimplementedAgentServiceServer
-	feedRequest    *agentpb.PersonalizedFeedRequest
-	chatRequest    *agentpb.ChatQueryRequest
-	historyRequest *agentpb.ChatHistoryRequest
-	traceRequest   *agentpb.TraceRequest
+	feedRequest  *agentpb.PersonalizedFeedRequest
+	chatRequest  *agentpb.ChatQueryRequest
+	traceRequest *agentpb.TraceRequest
 }
 
 func (s *testAgentServer) GeneratePersonalizedFeed(_ context.Context, request *agentpb.PersonalizedFeedRequest) (*agentpb.PersonalizedFeedResponse, error) {
@@ -27,11 +26,6 @@ func (s *testAgentServer) GeneratePersonalizedFeed(_ context.Context, request *a
 func (s *testAgentServer) SendChatMessage(_ context.Context, request *agentpb.ChatQueryRequest) (*agentpb.ChatQueryResponse, error) {
 	s.chatRequest = request
 	return &agentpb.ChatQueryResponse{Role: "assistant", Content: "answer"}, nil
-}
-
-func (s *testAgentServer) GetChatHistory(_ context.Context, request *agentpb.ChatHistoryRequest) (*agentpb.ChatHistoryResponse, error) {
-	s.historyRequest = request
-	return &agentpb.ChatHistoryResponse{}, nil
 }
 
 func (s *testAgentServer) GetExecutionTrace(_ context.Context, request *agentpb.TraceRequest) (*agentpb.TraceResponse, error) {
@@ -77,10 +71,10 @@ func TestClientSendsAgentContractFields(t *testing.T) {
 	testInsight := &agentpb.BusinessInsight{Title: "Macro Alert", EventFacts: "Key rate unchanged"}
 	testHistory := []*agentpb.ChatMessage{{Role: "user", Content: "previous question"}}
 
-	if _, err := client.SendChatMessage(ctx, "company", "insight", "document", "conversation", "message", testInsight, testHistory); err != nil {
+	if _, err := client.SendChatMessage(ctx, "company", "insight", "document", "message", testInsight, testHistory); err != nil {
 		t.Fatal(err)
 	}
-	if agent.chatRequest.GetInsightId() != "insight" || agent.chatRequest.GetDocumentId() != "document" || agent.chatRequest.GetConversationId() != "conversation" {
+	if agent.chatRequest.GetInsightId() != "insight" || agent.chatRequest.GetDocumentId() != "document" {
 		t.Fatalf("chat request = %+v", agent.chatRequest)
 	}
 	if agent.chatRequest.GetInsight().GetTitle() != "Macro Alert" {
@@ -88,13 +82,6 @@ func TestClientSendsAgentContractFields(t *testing.T) {
 	}
 	if len(agent.chatRequest.GetHistory()) != 1 || agent.chatRequest.GetHistory()[0].Content != "previous question" {
 		t.Fatalf("history = %+v", agent.chatRequest.GetHistory())
-	}
-
-	if _, err := client.GetChatHistory(ctx, "company", "insight", "conversation", 50, 10); err != nil {
-		t.Fatal(err)
-	}
-	if agent.historyRequest.GetLimit() != 50 || agent.historyRequest.GetOffset() != 10 {
-		t.Fatalf("history request = %+v", agent.historyRequest)
 	}
 
 	if _, err := client.GetExecutionTrace(ctx, "trace"); err != nil {

@@ -5,6 +5,7 @@ import os
 import time
 
 from .pipeline import ETLPipeline
+from ..database.connection import connection_lease
 
 logger = logging.getLogger("etl.worker")
 
@@ -21,8 +22,9 @@ def run_worker() -> None:
         raise RuntimeError("DATABASE_URL is required for the scheduled news worker.")
 
     pipeline = ETLPipeline()
-    if pipeline.get_connection() is None:
-        raise RuntimeError("The scheduled news worker could not connect to PostgreSQL.")
+    with connection_lease() as conn:
+        if conn is None:
+            raise RuntimeError("The scheduled news worker could not connect to PostgreSQL.")
 
     logger.info("News worker started; polling interval is %s seconds.", interval_seconds)
     while True:
