@@ -2,10 +2,13 @@ package feed
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"strings"
 
 	agentpb "github.com/event-intel/event-intel/backend/internal/mlclient/pb"
@@ -32,6 +35,10 @@ type Repository interface {
 	Upsert(ctx context.Context, insight Insight) error
 	PruneToLimit(ctx context.Context, companyID string, maxCount int) error
 	ListByCompany(ctx context.Context, companyID string, offset, limit int) ([]InsightCard, bool, error)
+
+	PersistPersonalizedCache(ctx context.Context, companyID string, userID uuid.UUID, queryHash string, position int, insightID uuid.UUID) error
+	ListPersonalized(ctx context.Context, companyID string, userID uuid.UUID, queryHash string, offset, limit int) ([]InsightCard, bool, error)
+	PrunePersonalizedCache(ctx context.Context, companyID string, userID uuid.UUID, queryHash string, maxCount int) error
 }
 
 type MLClient interface {
@@ -46,6 +53,11 @@ type Service struct {
 
 func NewService(repo Repository, access CompanyAccess, ml MLClient) *Service {
 	return &Service{repo: repo, access: access, ml: ml}
+}
+
+func hashQuery(query string) string {
+	h := sha256.Sum256([]byte(query))
+	return hex.EncodeToString(h[:8]) // первые 8 байт = 16 hex символов
 }
 
 func (s *Service) List(ctx context.Context, userID uuid.UUID, companyID, userQuery, cursorText string, limit int) (Page, error) {
@@ -65,37 +77,102 @@ func (s *Service) List(ctx context.Context, userID uuid.UUID, companyID, userQue
 		return Page{}, ErrNotFound
 	}
 
+	queryHash := hashQuery(userQuery)
+
 	response, err := s.ml.PersonalizedFeed(ctx, companyID, userQuery, int32(limit+1), int32(cursor.Offset))
 	if err != nil {
-		_ = s.repo.PruneToLimit(ctx, companyID, MaxInsightsPerCompany)
-		cachedCards, hasMore, cacheErr := s.repo.ListByCompany(ctx, companyID, cursor.Offset, limit)
-		if cacheErr == nil && len(cachedCards) > 0 {
-			page := Page{Items: cachedCards}
-			if hasMore {
-				page.NextCursor = encodeCursor(Cursor{Offset: cursor.Offset + limit})
-			}
+		if page, ok := s.cachedPage(ctx, companyID, userID, userQuery, queryHash, cursor.Offset, limit); ok {
 			return page, nil
 		}
 		return Page{}, fmt.Errorf("request personalized feed: %w", err)
 	}
+
 	if response == nil || (response.CompanyId != "" && response.CompanyId != companyID) {
 		return Page{}, fmt.Errorf("personalized feed returned mismatched company")
 	}
+	if len(response.Insights) == 0 {
+		if page, ok := s.cachedPage(ctx, companyID, userID, userQuery, queryHash, cursor.Offset, limit); ok {
+			return page, nil
+		}
+	}
+
 	items := make([]InsightCard, 0, len(response.Insights))
-	for _, generated := range response.Insights {
+	for i, generated := range response.Insights {
 		card, err := s.persistGeneratedInsight(ctx, companyID, generated)
 		if err != nil {
 			return Page{}, err
 		}
+
+		cacheErr := s.repo.PersistPersonalizedCache(ctx, companyID, userID, queryHash, cursor.Offset+i, card.ID)
+		if cacheErr != nil {
+			log.Printf("failed to persist personalized cache: %v", cacheErr)
+		}
+
 		items = append(items, card)
 	}
+
 	_ = s.repo.PruneToLimit(ctx, companyID, MaxInsightsPerCompany)
+
+	cacheLimit := MaxInsightsPerCompany
+	if len(response.Insights) <= limit {
+		cacheLimit = cursor.Offset + len(response.Insights)
+	}
+	_ = s.repo.PrunePersonalizedCache(ctx, companyID, userID, queryHash, cacheLimit)
+
 	page := Page{Items: items}
 	if len(items) > limit {
 		page.Items = items[:limit]
 		page.NextCursor = encodeCursor(Cursor{Offset: cursor.Offset + limit})
 	}
 	return page, nil
+}
+
+func (s *Service) ListCached(ctx context.Context, userID uuid.UUID, companyID, userQuery, cursorText string, limit int) (Page, error) {
+	if limit < 1 || limit > MaxLimit {
+		return Page{}, ErrInvalidInput
+	}
+	cursor, err := decodeCursor(cursorText)
+	if err != nil {
+		return Page{}, ErrInvalidInput
+	}
+	allowed, err := s.access.HasAccess(ctx, userID, companyID)
+	if err != nil {
+		return Page{}, fmt.Errorf("check company access: %w", err)
+	}
+	if !allowed {
+		return Page{}, ErrNotFound
+	}
+	if page, ok := s.cachedPage(ctx, companyID, userID, userQuery, hashQuery(userQuery), cursor.Offset, limit); ok {
+		return page, nil
+	}
+	return Page{Items: []InsightCard{}}, nil
+}
+
+func (s *Service) cachedPage(ctx context.Context, companyID string, userID uuid.UUID, userQuery, queryHash string, offset, limit int) (Page, bool) {
+	cards, hasMore, err := s.repo.ListPersonalized(ctx, companyID, userID, queryHash, offset, limit)
+	personalizedCards, personalizedHasMore := cards, hasMore
+	if strings.TrimSpace(userQuery) != "" {
+		if err == nil && len(personalizedCards) > 0 {
+			return pageFromCards(personalizedCards, personalizedHasMore, offset, limit), true
+		}
+		return Page{}, false
+	}
+	cards, hasMore, err = s.repo.ListByCompany(ctx, companyID, offset, limit)
+	if err == nil && len(cards) > len(personalizedCards) {
+		return pageFromCards(cards, hasMore, offset, limit), true
+	}
+	if len(personalizedCards) > 0 {
+		return pageFromCards(personalizedCards, personalizedHasMore, offset, limit), true
+	}
+	return Page{}, false
+}
+
+func pageFromCards(cards []InsightCard, hasMore bool, offset, limit int) Page {
+	page := Page{Items: cards}
+	if hasMore {
+		page.NextCursor = encodeCursor(Cursor{Offset: offset + limit})
+	}
+	return page
 }
 
 func (s *Service) persistGeneratedInsight(ctx context.Context, companyID string, generated *agentpb.BusinessInsight) (InsightCard, error) {

@@ -44,7 +44,12 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	page, err := h.service.List(r.Context(), userID, companyID, r.URL.Query().Get("q"), r.URL.Query().Get("cursor"), limit)
+	var page Page
+	if r.URL.Query().Get("cached") == "true" {
+		page, err = h.service.ListCached(r.Context(), userID, companyID, r.URL.Query().Get("q"), r.URL.Query().Get("cursor"), limit)
+	} else {
+		page, err = h.service.List(r.Context(), userID, companyID, r.URL.Query().Get("q"), r.URL.Query().Get("cursor"), limit)
+	}
 	handleResult(w, page, err)
 }
 

@@ -40,7 +40,7 @@ class DocumentFetcher:
     """Универсальный сборщик документов любого формата (.html, .pdf, .txt, RSS)."""
 
     DEFAULT_FEEDS = [
-        {"name": "ЦБ РФ Пресс-релизы", "url": "https://www.cbr.ru/rss/eventrss/", "category": "Макроэкономика"},
+        {"name": "ЦБ РФ Пресс-релизы", "url": "https://www.cbr.ru/rss/RssPress", "category": "Макроэкономика"},
         {"name": "Интерфакс Экономика", "url": "https://www.interfax.ru/rss.asp", "category": "Бизнес"},
         {"name": "РБК Экономика", "url": "https://rssexport.rbc.ru/rbcnews/news/30/full.rss", "category": "Экономика"}
     ]

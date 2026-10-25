@@ -6,10 +6,17 @@ model name normalization, and resilient chat completion execution.
 
 import os
 import logging
-from typing import Dict, Any, List, Optional
+import threading
+from typing import Dict, Any, List, Optional, Iterator
 from openai import OpenAI, APIConnectionError
 
 logger = logging.getLogger("ai.gateway")
+
+# Кеш OpenAI-клиентов по base_url. Без кеша каждый вызов LLM (инсайт, чат)
+# поднимал новое TCP+TLS-соединение — +0.1..0.5с к latency каждого вызова.
+# Клиенты потокобезопасны, поэтому кеш защищаем только на запись.
+_client_cache: Dict[str, OpenAI] = {}
+_client_cache_lock = threading.Lock()
 
 DEFAULT_PRIMARY_BASE_URL = "https://changellenge.up.railway.app/v1"
 DEFAULT_FALLBACK_BASE_URL = "https://api.alfahack-gateway26.ru/v1"
@@ -43,9 +50,15 @@ def get_api_key() -> Optional[str]:
     return (
         os.environ.get("LLM_API_KEY")
         or os.environ.get("OPENAI_API_KEY")
-        or "sk-YJkUhu8medmTENALbK1DXg"
     )
 
+
+def estimate_tokens(text: str) -> int:
+    """Грубая оценка токенов без вызова API (~3 символа на токен для RU/EN смеси).
+    Раньше в трейсы писались захардкоженные 650/850 токенов — фикция в аудите."""
+    if not text:
+        return 0
+    return max(1, len(text) // 3)
 
 def get_base_urls() -> List[str]:
     configured = os.environ.get("LLM_BASE_URL")
@@ -59,6 +72,16 @@ def get_base_urls() -> List[str]:
         if u not in urls:
             urls.append(u)
     return urls
+
+
+def _client_for(base_url: str, api_key: str) -> OpenAI:
+    """Возвращает закешированный клиент для гейтвея (переиспользование соединений)."""
+    with _client_cache_lock:
+        client = _client_cache.get(base_url)
+        if client is None:
+            client = OpenAI(api_key=api_key, base_url=base_url)
+            _client_cache[base_url] = client
+        return client
 
 
 def create_chat_completion(
@@ -82,7 +105,7 @@ def create_chat_completion(
     last_error = None
     for base_url in base_urls:
         try:
-            client = OpenAI(api_key=api_key, base_url=base_url, timeout=timeout)
+            client = _client_for(base_url, api_key)
             kwargs: Dict[str, Any] = {
                 "model": model_name,
                 "messages": messages,
@@ -92,6 +115,8 @@ def create_chat_completion(
                 kwargs["response_format"] = response_format
             if max_tokens:
                 kwargs["max_tokens"] = max_tokens
+            # Per-request timeout перекрывает дефолт клиента (клиенты кешируются).
+            kwargs["timeout"] = timeout
 
             response = client.chat.completions.create(**kwargs)
             choice = response.choices[0]
@@ -114,3 +139,66 @@ def create_chat_completion(
             continue
 
     raise RuntimeError(f"All LLM gateways failed. Last error: {last_error}") from last_error
+
+
+def create_chat_completion_stream(
+    messages: List[Dict[str, Any]],
+    model: Optional[str] = None,
+    temperature: float = 0.2,
+    max_tokens: Optional[int] = None,
+    timeout: float = 60.0
+) -> Iterator[str]:
+    """
+    Потоковая генерация (SSE у гейтвея): отдаёт дельты текста по мере прихода.
+
+    Политика failover: пока не пришла ни одна дельта — можно молча переключиться
+    на следующий гейтвей. Если обрыв случился посреди ответа, повторный запрос
+    исказил бы уже показанный пользователю текст — завершаем стрим как есть.
+    """
+    api_key = get_api_key()
+    if not api_key:
+        raise RuntimeError("LLM_API_KEY is not configured.")
+
+    model_name = normalize_model_name(model or os.environ.get("LLM_MODEL", DEFAULT_MODEL))
+    base_urls = get_base_urls()
+
+    last_error: Optional[Exception] = None
+    for base_url in base_urls:
+        produced = False
+        try:
+            client = _client_for(base_url, api_key)
+            kwargs: Dict[str, Any] = {
+                "model": model_name,
+                "messages": messages,
+                "temperature": temperature,
+                "stream": True,
+                "timeout": timeout,
+            }
+            if max_tokens:
+                kwargs["max_tokens"] = max_tokens
+
+            stream = client.chat.completions.create(**kwargs)
+            for chunk in stream:
+                choices = getattr(chunk, "choices", None)
+                if not choices:
+                    continue
+                delta = choices[0].delta
+                text = getattr(delta, "content", None)
+                if text:
+                    produced = True
+                    yield text
+            if produced:
+                return
+            # Пустой стрим от гейтвея — пробуем следующий.
+            last_error = RuntimeError(f"gateway {base_url} returned an empty stream")
+            logger.warning("Empty stream from gateway %s, trying fallback...", base_url)
+        except Exception as e:
+            if produced:
+                # Обрыв после начала выдачи: не ретраим, чтобы не задвоить текст.
+                logger.warning("Stream from gateway %s interrupted after partial output: %s", base_url, e)
+                return
+            last_error = e
+            logger.warning("Streaming failed to gateway %s: %s. Trying fallback...", base_url, e)
+            continue
+
+    raise RuntimeError(f"All LLM gateways failed (stream). Last error: {last_error}") from last_error

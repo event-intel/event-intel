@@ -7,15 +7,20 @@ Runs via FastAPI & Uvicorn.
 
 import os
 import json
+import time
 import logging
+import threading
 from uuid import UUID
 from typing import Dict, Any, Optional, List, Tuple
 
 from fastapi import FastAPI, HTTPException, Body
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 import uvicorn
+from dotenv import load_dotenv
+
+load_dotenv()
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 logger = logging.getLogger("ml.server")
@@ -30,6 +35,104 @@ insight_pipeline = PersonalizedInsightPipeline()
 
 class ChatServiceUnavailable(RuntimeError):
     """Raised when chat context cannot be loaded or persisted."""
+
+
+# Профиль компании запрашивается у Go-бэкенда по gRPC на КАЖДОЕ сообщение чата.
+# Кеш на 5 минут убирает этот roundtrip из горячего пути — профили демо-компаний
+# почти не меняются, а страница чата шлёт сообщения подряд.
+_company_profile_cache: Dict[str, Tuple[Dict[str, Any], float]] = {}
+_company_profile_lock = threading.Lock()
+_COMPANY_PROFILE_TTL_SECONDS = 300.0
+
+
+def _cached_company_profile(company_id: str) -> Dict[str, Any]:
+    now = time.time()
+    with _company_profile_lock:
+        hit = _company_profile_cache.get(company_id)
+        if hit and now - hit[1] < _COMPANY_PROFILE_TTL_SECONDS:
+            return hit[0]
+    try:
+        company = insight_pipeline.fetch_company_profile(company_id) or {}
+    except Exception as e:
+        logger.warning(f"Could not fetch company profile for {company_id}: {e}")
+        company = {}
+    if company:
+        with _company_profile_lock:
+            _company_profile_cache[company_id] = (company, now)
+    return company
+
+
+def chat_max_tokens() -> int:
+    """Потолок длины ответа чата. Длина ответа напрямую определяет хвостовую
+    latency генерации: 2000 токенов можно было ждать ~60с, 1200 — заметно быстрее
+    без потери качества для диалоговых ответов."""
+    try:
+        value = int(os.environ.get("CHAT_MAX_TOKENS", "") or 1200)
+    except ValueError:
+        return 1200
+    return value if value >= 200 else 1200
+
+
+def _build_chat_messages(
+    company_id: str,
+    insight_id: str,
+    message: str,
+    insight: Optional[Dict[str, Any]],
+    history: Optional[List[Dict[str, str]]]
+) -> List[Dict[str, str]]:
+    """Единый конструктор промпта чата для unary- и stream-путей."""
+    if insight is None:
+        insight = {"id": insight_id, "title": "Бизнес-инсайт"}
+    company = _cached_company_profile(company_id)
+    company_context = insight_pipeline.extractor.format_company_context(company)
+    # Компактный контекст инсайта: полный JSON (до десятков КБ) замедлял
+    # генерацию и вылетал за контекстное окно. Оставляем только значимые поля.
+    def _clip(value: Any, limit: int = 1200) -> str:
+        text = str(value or "").strip()
+        return text[:limit] + ("…" if len(text) > limit else "")
+    insight_context = "\n".join([
+        f"Заголовок: {_clip(insight.get('title'), 200)}",
+        f"Факты события: {_clip(insight.get('event_facts'))}",
+        f"Почему важно: {_clip(insight.get('relevance_reason'), 600)}",
+        f"Риски: {_clip(insight.get('potential_risks'), 600)}",
+        f"Возможности: {_clip(insight.get('potential_opportunities'), 600)}",
+        f"Позиция Альфа-Банка: {_clip(insight.get('alfa_bank_position'), 600)}",
+    ])
+    system_prompt = (
+        "Ты — экспертный финансовый консультант и аналитик Альфа-Банка.\n"
+        "Отвечай на вопросы руководства корпоративного клиента четко, лаконично, "
+        "с опорой на финансовый профиль компании и продукты Альфа-Банка.\n\n"
+        f"КОНТЕКСТ КОМПАНИИ:\n{company_context}\n\n"
+        "ИСХОДНЫЙ ИНСАЙТ:\n"
+        f"{insight_context}"
+    )
+    messages = [{"role": "system", "content": system_prompt}]
+    # Defense in depth: бэкенд уже ограничивает историю 8 сообщениями,
+    # здесь дублируем ограничение на случай других вызовов.
+    trimmed_history = list(history or [])[-8:]
+    for item in trimmed_history:
+        if "role" in item and "content" in item:
+            messages.append({"role": item["role"], "content": item["content"]})
+        elif "question" in item:
+            messages.append({"role": "user", "content": item["question"]})
+            messages.append({"role": "assistant", "content": item.get("answer", "")})
+    messages.append({"role": "user", "content": message})
+    return messages
+
+
+def _conversation_messages(
+    history: Optional[List[Dict[str, str]]], message: str, answer: str
+) -> List[Dict[str, str]]:
+    conversation_messages = []
+    for item in list(history or [])[-8:]:
+        if "role" in item and "content" in item:
+            conversation_messages.append({"role": item["role"], "content": item["content"]})
+        elif "question" in item:
+            conversation_messages.append({"role": "user", "content": item["question"]})
+            conversation_messages.append({"role": "assistant", "content": item.get("answer", "")})
+    conversation_messages.append({"role": "user", "content": message})
+    conversation_messages.append({"role": "assistant", "content": answer})
+    return conversation_messages
 
 
 def generate_insight_chat_reply(
@@ -48,53 +151,27 @@ def generate_insight_chat_reply(
     if insight is None:
         insight = {"id": insight_id, "title": "Бизнес-инсайт"}
 
+    model_name = os.environ.get("CHAT_LLM_MODEL") or os.environ.get("LLM_MODEL") or "deepseek/deepseek-v4.1-flash"
     try:
         from .ai.gateway import create_chat_completion, normalize_model_name
-        try:
-            company = insight_pipeline.fetch_company_profile(company_id) or {}
-        except Exception as e:
-            logger.warning(f"Could not fetch company profile for {company_id}: {e}")
-            company = {}
-        company_context = insight_pipeline.extractor.format_company_context(company)
-        system_prompt = (
-            "Ты — экспертный финансовый консультант и аналитик Альфа-Банка.\n"
-            "Отвечай на вопросы руководства корпоративного клиента четко, лаконично, "
-            "с опорой на финансовый профиль компании и продукты Альфа-Банка.\n\n"
-            f"КОНТЕКСТ КОМПАНИИ:\n{company_context}\n\n"
-            "ИСХОДНЫЙ ИНСАЙТ:\n"
-            f"{json.dumps(insight, ensure_ascii=False, default=str)}"
-        )
-        messages = [{"role": "system", "content": system_prompt}]
-        for item in (history or []):
-            if "role" in item and "content" in item:
-                messages.append({"role": item["role"], "content": item["content"]})
-            elif "question" in item:
-                messages.append({"role": "user", "content": item["question"]})
-                messages.append({"role": "assistant", "content": item.get("answer", "")})
-        messages.append({"role": "user", "content": message})
+        messages = _build_chat_messages(company_id, insight_id, message, insight, history)
+        trimmed_history = list(history or [])[-8:]
 
-        model_name = normalize_model_name(os.environ.get("CHAT_LLM_MODEL") or os.environ.get("LLM_MODEL") or "deepseek/deepseek-v4.1-flash")
+        model_name = normalize_model_name(model_name)
         response_text = create_chat_completion(
             messages=messages,
             model=model_name,
             temperature=0.2,
-            max_tokens=2000
+            max_tokens=chat_max_tokens(),
+            timeout=25.0  # один гейтвей; максимум два гейтвея = ~50с, Go-таймаут чата 60с
         )
         if not response_text:
             raise RuntimeError("LLM returned an empty chat response.")
     except Exception as e:
         logger.error(f"Chat query failed: {e}")
-        raise RuntimeError(f"LLM model '{model_name}' execution failed: {e}") from e
+        raise ChatServiceUnavailable(f"LLM model '{model_name}' execution failed: {e}") from e
 
-    conversation_messages = []
-    for item in (history or []):
-        if "role" in item and "content" in item:
-            conversation_messages.append({"role": item["role"], "content": item["content"]})
-        elif "question" in item:
-            conversation_messages.append({"role": "user", "content": item["question"]})
-            conversation_messages.append({"role": "assistant", "content": item.get("answer", "")})
-    conversation_messages.append({"role": "user", "content": message})
-    conversation_messages.append({"role": "assistant", "content": response_text})
+    conversation_messages = _conversation_messages(trimmed_history, message, response_text)
 
     return {
         "role": "assistant",
@@ -104,18 +181,58 @@ def generate_insight_chat_reply(
         "messages": conversation_messages
     }
 
+
+def generate_insight_chat_reply_stream(
+    company_id: str,
+    insight_id: str,
+    message: str,
+    insight: Optional[Dict[str, Any]] = None,
+    history: Optional[List[Dict[str, str]]] = None
+):
+    """Потоковый вариант чата: отдаёт дельты текста по мере генерации.
+    Первый токен приходит через ~1-3с вместо 10-60с мёртвого ожидания.
+    Промпт идентичен unary-пути (_build_chat_messages)."""
+    api_key = os.environ.get("LLM_API_KEY") or os.environ.get("OPENAI_API_KEY")
+    if not api_key:
+        raise ChatServiceUnavailable(
+            "LLM model is unavailable: LLM_API_KEY or OPENAI_API_KEY environment variable is not configured."
+        )
+    model_name = os.environ.get("CHAT_LLM_MODEL") or os.environ.get("LLM_MODEL") or "deepseek/deepseek-v4.1-flash"
+    try:
+        from .ai.gateway import create_chat_completion_stream, normalize_model_name
+        messages = _build_chat_messages(company_id, insight_id, message, insight, history)
+        model_name = normalize_model_name(model_name)
+        yield from create_chat_completion_stream(
+            messages=messages,
+            model=model_name,
+            temperature=0.2,
+            max_tokens=chat_max_tokens(),
+            timeout=25.0  # гейтвей обязан начать стримить до этого порога
+        )
+    except ChatServiceUnavailable:
+        raise
+    except Exception as e:
+        logger.error(f"Chat stream failed: {e}")
+        raise ChatServiceUnavailable(f"LLM model '{model_name}' execution failed: {e}") from e
+
+def _cors_origins() -> List[str]:
+    raw = os.environ.get("CORS_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000")
+    return [origin.strip() for origin in raw.split(",") if origin.strip()]
+
 app = FastAPI(
     title="Alfa-Bank Business Insight ML Engine",
     description="Hybrid Search + Feature Ranking + Multi-step Agentic RAG for Corporate Business Analytics",
     version="1.0.0"
 )
 
+# allow_origins=["*"] вместе с allow_credentials=True — невалидная комбинация
+# по спецификации CORS: браузеры отбрасывают такие ответы.
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=_cors_origins(),
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type"],
 )
 
 
@@ -134,6 +251,20 @@ class ChatRequest(BaseModel):
     company_id: str
     insight_id: UUID
     message: str
+
+
+class ChatStreamRequest(BaseModel):
+    """Тело запроса потокового чата. insight_id — строка (uuid) для совместимости
+    с Go-клиентом, insight/history опциональны как в unary-пути."""
+    company_id: str
+    insight_id: str
+    message: str
+    insight: Optional[Dict[str, Any]] = None
+    history: Optional[List[Dict[str, str]]] = None
+
+
+def _sse(event: str, payload: Dict[str, Any]) -> str:
+    return f"event: {event}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
 
 @app.get("/health")
 def health_check():
@@ -217,6 +348,57 @@ def chat_query(payload: ChatRequest):
     except Exception as e:
         logger.error(f"Chat query failed: {e}")
         raise HTTPException(status_code=500, detail=str(e))
+
+@app.post("/api/ml/chat/stream")
+def chat_stream(payload: ChatStreamRequest):
+    """Потоковый чат (SSE). События:
+    - delta: {"text": "..."}      — очередная дельта ответа
+    - done:  {"content": "полный ответ", "company_id", "insight_id"}
+    - error: {"message": "...", "partial": bool}
+    Синхронный генератор: FastAPI исполняет его в threadpool, блокирующий
+    OpenAI-SDK стримит дельты без задержек."""
+    def event_source():
+        accumulated: List[str] = []
+        try:
+            for delta in generate_insight_chat_reply_stream(
+                payload.company_id,
+                payload.insight_id,
+                payload.message,
+                insight=payload.insight,
+                history=payload.history,
+            ):
+                accumulated.append(delta)
+                yield _sse("delta", {"text": delta})
+        except ChatServiceUnavailable as e:
+            partial = bool(accumulated)
+            logger.error(f"Chat stream failed (partial={partial}): {e}")
+            yield _sse("error", {"message": str(e), "partial": partial})
+            return
+        except Exception as e:
+            logger.error(f"Chat stream failed: {e}")
+            yield _sse("error", {"message": "LLM chat streaming failed", "partial": bool(accumulated)})
+            return
+        content = "".join(accumulated).strip()
+        if not content:
+            yield _sse("error", {"message": "LLM returned an empty chat response", "partial": False})
+            return
+        yield _sse("done", {
+            "role": "assistant",
+            "content": content,
+            "company_id": payload.company_id,
+            "insight_id": payload.insight_id,
+        })
+
+    return StreamingResponse(
+        event_source(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            # Прокси не должны буферизовать SSE-поток.
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 @app.get("/api/ml/traces/{trace_id}")
 def get_trace(trace_id: str):

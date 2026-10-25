@@ -65,6 +65,17 @@ class Embedder:
             raise RuntimeError(
                 f"Embedding API request failed for {self.model_name}."
             ) from e
+        # 1. Попытка через внешний API
+        if self.api_key and self._client:
+            try:
+                response = self._client.embeddings.create(
+                    input=texts,
+                    model=self.model_name
+                )
+                return [self._pad_vector(item.embedding) for item in response.data]
+            except Exception as e:
+                logger.warning("External embedding API is unavailable; using local model: %s", e)
+                self._client = None
 
         if len(response.data) != len(texts):
             raise RuntimeError(
