@@ -15,6 +15,9 @@ from fastapi import FastAPI, HTTPException, Body
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 import uvicorn
+from dotenv import load_dotenv
+
+load_dotenv()
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 logger = logging.getLogger("ml.server")
@@ -47,6 +50,7 @@ def generate_insight_chat_reply(
     if insight is None:
         insight = {"id": insight_id, "title": "Бизнес-инсайт"}
 
+    model_name = os.environ.get("CHAT_LLM_MODEL") or os.environ.get("LLM_MODEL") or "deepseek/deepseek-v4.1-flash"
     try:
         from .ai.gateway import create_chat_completion, normalize_model_name
         try:
@@ -72,7 +76,7 @@ def generate_insight_chat_reply(
                 messages.append({"role": "assistant", "content": item.get("answer", "")})
         messages.append({"role": "user", "content": message})
 
-        model_name = normalize_model_name(os.environ.get("CHAT_LLM_MODEL") or os.environ.get("LLM_MODEL") or "deepseek/deepseek-v4.1-flash")
+        model_name = normalize_model_name(model_name)
         response_text = create_chat_completion(
             messages=messages,
             model=model_name,
@@ -83,7 +87,7 @@ def generate_insight_chat_reply(
             raise RuntimeError("LLM returned an empty chat response.")
     except Exception as e:
         logger.error(f"Chat query failed: {e}")
-        raise RuntimeError(f"LLM model '{model_name}' execution failed: {e}") from e
+        raise ChatServiceUnavailable(f"LLM model '{model_name}' execution failed: {e}") from e
 
     conversation_messages = []
     for item in (history or []):

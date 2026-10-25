@@ -18,6 +18,7 @@ const (
 	DefaultLimit         = 50
 	MaxLimit             = 100
 	MaxMessageRunes      = 4000
+	MaxAnswerRunes       = 16000
 	MaxMessagesPerThread = 20
 )
 
@@ -147,7 +148,7 @@ func (s *Service) AddMessage(ctx context.Context, userID, threadID uuid.UUID, co
 		return Exchange{}, fmt.Errorf("generate answer: %w", err)
 	}
 	answer = strings.TrimSpace(answer)
-	if answer == "" || !utf8.ValidString(answer) || utf8.RuneCountInString(answer) > MaxMessageRunes {
+	if answer == "" || !utf8.ValidString(answer) || utf8.RuneCountInString(answer) > MaxAnswerRunes {
 		return Exchange{}, fmt.Errorf("generate answer: invalid generator output")
 	}
 	now := s.now().UTC()

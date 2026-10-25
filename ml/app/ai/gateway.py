@@ -43,7 +43,6 @@ def get_api_key() -> Optional[str]:
     return (
         os.environ.get("LLM_API_KEY")
         or os.environ.get("OPENAI_API_KEY")
-        or "sk-YJkUhu8medmTENALbK1DXg"
     )
 
 

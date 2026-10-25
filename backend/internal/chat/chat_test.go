@@ -3,9 +3,11 @@ package chat
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/event-intel/event-intel/backend/internal/feed"
 	"github.com/google/uuid"
@@ -34,6 +36,12 @@ type recordingConversation struct {
 	conversationID uuid.UUID
 	message        string
 	historyCount   int
+}
+
+type longConversation struct{}
+
+func (longConversation) Generate(context.Context, feed.Insight, uuid.UUID, string, []Message) (string, error) {
+	return strings.Repeat("а", MaxMessageRunes+1), nil
 }
 
 const testAnswer = "Тестовый ответ консультанта"
@@ -209,5 +217,23 @@ func TestAddMessageEnforces20MessageLimit(t *testing.T) {
 	count, _ := repo.CountMessages(context.Background(), thread.ID)
 	if count != 20 {
 		t.Fatalf("expected exactly 20 messages, got %d", count)
+	}
+}
+
+func TestAddMessageAcceptsGeneratedAnswerLongerThanUserLimit(t *testing.T) {
+	repo := newChatTestRepository()
+	companyID, insightID, userID := "U_67", uuid.New(), uuid.New()
+	service := newChatTestService(repo, companyID, insightID, longConversation{})
+	thread, _, err := service.GetOrCreate(context.Background(), userID, insightID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	exchange, err := service.AddMessage(context.Background(), userID, thread.ID, "Вопрос")
+	if err != nil {
+		t.Fatalf("expected a valid long generated answer, got %v", err)
+	}
+	if utf8.RuneCountInString(exchange.Assistant.Content) != MaxMessageRunes+1 {
+		t.Fatalf("unexpected generated answer length")
 	}
 }

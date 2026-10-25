@@ -531,6 +531,7 @@ flowchart TD
 ```bash
 # 1. Клонирование и подготовка переменных окружения
 cp .env.example .env
+# Укажите действующий ключ в LLM_API_KEY внутри .env.
 
 # 2. Запуск контейнеров (PostgreSQL + pgvector, ML Engine, Go Backend)
 docker compose up -d --build
@@ -545,6 +546,7 @@ docker compose ps
 > 1. **Основной шлюз:** `https://changellenge.up.railway.app/v1` (`LLM_BASE_URL`)
 > 2. **Резервный шлюз (российский хостинг):** `https://api.alfahack-gateway26.ru/v1` (`LLM_FALLBACK_BASE_URL`)
 > Клиент автоматически пробует основной шлюз, а при сетевых сбоях, таймаутах или HTTP 5xx прозрачно переключается на резервный адрес без прерывания работы сервисов.
+> Ключ не хранится в репозитории: для ETL, генерации ленты и чата задайте `LLM_API_KEY` в локальном `.env`.
 
 Сервисы будут доступны:
 - **Go Backend API:** `http://localhost:8080`
@@ -553,12 +555,8 @@ docker compose ps
 
 ### 8.2. Применение миграций и загрузка данных хакатона
 
-#### Применение миграций ML-контейнера:
-```bash
-# Применение базовой схемы и сидинга аналитики Альфа-Банка
-docker compose exec postgres psql -U postgres -d event_intel -f /app/migrations/000001_ml_init.up.sql
-docker compose exec postgres psql -U postgres -d event_intel -f /app/migrations/000002_seed_bank_analytics.up.sql
-```
+Backend- и ML-схемы применяются автоматически при создании базы. Compose job `db-migrate`
+идемпотентно обновляет существующий volume перед запуском зависимых сервисов; ручной вызов `psql` не требуется.
 
 #### Загрузка CSV-датасетов хакатона:
 ```bash

@@ -36,9 +36,9 @@ type Repository interface {
 	PruneToLimit(ctx context.Context, companyID string, maxCount int) error
 	ListByCompany(ctx context.Context, companyID string, offset, limit int) ([]InsightCard, bool, error)
 
-	PersistPersonalizedCache(ctx context.Context, companyID string, userID uuid.UUID, queryHash string, insightID uuid.UUID) error
+	PersistPersonalizedCache(ctx context.Context, companyID string, userID uuid.UUID, queryHash string, position int, insightID uuid.UUID) error
 	ListPersonalized(ctx context.Context, companyID string, userID uuid.UUID, queryHash string, offset, limit int) ([]InsightCard, bool, error)
-	PrunePersonalizedCache(ctx context.Context, companyID string, userID uuid.UUID, maxCount int) error
+	PrunePersonalizedCache(ctx context.Context, companyID string, userID uuid.UUID, queryHash string, maxCount int) error
 }
 
 type MLClient interface {
@@ -98,13 +98,13 @@ func (s *Service) List(ctx context.Context, userID uuid.UUID, companyID, userQue
 	}
 
 	items := make([]InsightCard, 0, len(response.Insights))
-	for _, generated := range response.Insights {
+	for i, generated := range response.Insights {
 		card, err := s.persistGeneratedInsight(ctx, companyID, generated)
 		if err != nil {
 			return Page{}, err
 		}
 
-		cacheErr := s.repo.PersistPersonalizedCache(ctx, companyID, userID, queryHash, card.ID)
+		cacheErr := s.repo.PersistPersonalizedCache(ctx, companyID, userID, queryHash, cursor.Offset+i, card.ID)
 		if cacheErr != nil {
 			log.Printf("failed to persist personalized cache: %v", cacheErr)
 		}
@@ -114,7 +114,11 @@ func (s *Service) List(ctx context.Context, userID uuid.UUID, companyID, userQue
 
 	_ = s.repo.PruneToLimit(ctx, companyID, MaxInsightsPerCompany)
 
-	_ = s.repo.PrunePersonalizedCache(ctx, companyID, userID, MaxInsightsPerCompany)
+	cacheLimit := MaxInsightsPerCompany
+	if len(response.Insights) <= limit {
+		cacheLimit = cursor.Offset + len(response.Insights)
+	}
+	_ = s.repo.PrunePersonalizedCache(ctx, companyID, userID, queryHash, cacheLimit)
 
 	page := Page{Items: items}
 	if len(items) > limit {

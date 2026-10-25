@@ -83,7 +83,7 @@ func (r *PostgresRepository) Upsert(ctx context.Context, insight Insight) error 
 }
 
 func (r *PostgresRepository) PruneToLimit(ctx context.Context, companyID string, maxCount int) error {
-	if maxCount <= 0 {
+	if maxCount < 0 {
 		return nil
 	}
 	for {
@@ -171,13 +171,15 @@ func (r *PostgresRepository) ListByCompany(ctx context.Context, companyID string
 	return cards, hasMore, nil
 }
 
-func (r *PostgresRepository) PersistPersonalizedCache(ctx context.Context, companyID string, userID uuid.UUID, queryHash string, insightID uuid.UUID) error {
+func (r *PostgresRepository) PersistPersonalizedCache(ctx context.Context, companyID string, userID uuid.UUID, queryHash string, position int, insightID uuid.UUID) error {
 	query := `
-		INSERT INTO personalized_insight_cache (insight_id, company_id, user_id, query_hash)
-		VALUES ($1, $2, $3, $4)
-		ON CONFLICT DO NOTHING`
+		INSERT INTO personalized_insight_cache (insight_id, company_id, user_id, query_hash, position)
+		VALUES ($1, $2, $3, $4, $5)
+		ON CONFLICT (company_id, user_id, query_hash, position) DO UPDATE SET
+			insight_id = EXCLUDED.insight_id,
+			created_at = NOW()`
 
-	_, err := r.pool.Exec(ctx, query, insightID, companyID, userID, queryHash)
+	_, err := r.pool.Exec(ctx, query, insightID, companyID, userID, queryHash, position)
 	return err
 }
 
@@ -189,7 +191,7 @@ func (r *PostgresRepository) ListPersonalized(ctx context.Context, companyID str
 		WHERE pc.company_id = $1 
 		  AND pc.user_id = $2 
 		  AND pc.query_hash = $3
-		ORDER BY pc.created_at DESC, i.id DESC
+		ORDER BY pc.position ASC
 		OFFSET $4 LIMIT $5`
 
 	rows, err := r.pool.Query(ctx, query, companyID, userID, queryHash, offset, limit+1)
@@ -217,20 +219,18 @@ func (r *PostgresRepository) ListPersonalized(ctx context.Context, companyID str
 	return cards, hasMore, nil
 }
 
-func (r *PostgresRepository) PrunePersonalizedCache(ctx context.Context, companyID string, userID uuid.UUID, maxCount int) error {
+func (r *PostgresRepository) PrunePersonalizedCache(ctx context.Context, companyID string, userID uuid.UUID, queryHash string, maxCount int) error {
 	if maxCount <= 0 {
 		return nil
 	}
 
 	query := `
 		DELETE FROM personalized_insight_cache
-		WHERE id IN (
-			SELECT id FROM personalized_insight_cache
-			WHERE company_id = $1 AND user_id = $2
-			ORDER BY created_at ASC
-			OFFSET $3
-		)`
+		WHERE company_id = $1
+		  AND user_id = $2
+		  AND query_hash = $3
+		  AND position >= $4`
 
-	_, err := r.pool.Exec(ctx, query, companyID, userID, maxCount)
+	_, err := r.pool.Exec(ctx, query, companyID, userID, queryHash, maxCount)
 	return err
 }

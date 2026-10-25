@@ -16,16 +16,17 @@ if(selectedCompany) { $('#selectedCompanyName').textContent = selectedCompany.na
 /* Локальный индекс чатов для панели «Последние чаты»: сервер не отдаёт список тредов
    пользователя, поэтому храним {insightId, threadId, companyId, title, updated}.
    Сами сообщения всегда приходят с сервера (GET /chats/{id}/messages). */
-let chats=[];try{chats=JSON.parse(localStorage.getItem('alfa-chats')||'[]');if(!Array.isArray(chats))chats=[]}catch{}
-const serverChats=()=>chats.filter(c=>c.insightId);
-const save=()=>{try{localStorage.setItem('alfa-chats',JSON.stringify(chats))}catch{alert('Браузер не разрешил сохранить историю чатов.')}};
+const chatsKey='alfa-chats:'+encodeURIComponent(Backend.session().user.id);
+let chats=[];try{chats=JSON.parse(localStorage.getItem(chatsKey)||'[]');if(!Array.isArray(chats))chats=[]}catch{}
+const serverChats=()=>chats.filter(c=>c.insightId&&c.companyId===CompanyContext.current?.id);
+const save=()=>{try{localStorage.setItem(chatsKey,JSON.stringify(chats))}catch{alert('Браузер не разрешил сохранить историю чатов.')}};
 const footer=`<footer class="pagefooter"><span>Альфа-Бизнес · Event-Intel</span><a href="index.html">Исходный макет ↗</a></footer>`;
 function chatButton(){return `<button class="btn" id="chatsButton">${icon('chat')}Чаты <span style="color:#999">${serverChats().length}</span></button>`}
 if(page==='original'||page==='home'){$('#app').innerHTML=`<div class="actions"><button class="btn" data-demo="Скачать выписку">${icon('file')}Скачать выписку</button><button class="btn" data-demo="Импорт платежей">${icon('file')}Импорт платежей</button><button class="btn" data-demo="Создать платёж">${icon('plus')}Создать платёж</button><button class="btn gray" data-demo="Ещё">Ещё</button></div><section class="balance"><div class="balance-grid"><div class="balance-card"><h1 class="total">2 524 550 000,00 RUB</h1><div class="muted">↳ 10 800 570 344,95 RUB с овердрафтом</div><div class="currency">4 000,00 CNY &nbsp; · &nbsp; 40 000,00 KZT &nbsp; · &nbsp; <span class="square" style="padding:3px 6px">+5</span></div><div class="credit"><span style="color:#00c965">⊕</span> Переводите себе бесплатно &nbsp;<strong>5 000 000 ₽</strong> &nbsp;<b class="approved">ОДОБРЕНО</b></div><div class="accounts"><span class="square">▣</span><div>Счета<small>8 в рублях, 2 в валюте</small></div><div class="second"><span class="square">＋</span><div>Заказать<br>бизнес-карту</div></div></div></div><div class="balance-card work"><h4>Дела в работе</h4>${['Подписать и отправить','В работе у банка','Отклонённые','Черновики','Оплатить','Доработать','Принять предложение'].map((t,i)=>`<div class="workline"><span>${t}</span><b class="count ${i>2?'gray':''}">${[1,7,4,1,1,0,3][i]}</b></div>`).join('')}</div><div class="promo"><img src="assets/card-promo.jpg" alt="Умная карта для всех. Кешбэк, бонусы и удобные платежи"></div></div><div class="balance-foot"><span>Реквизиты</span><span>Тариф</span></div></section><div class="tabs"><span class="selected">Сводка</span><span>Счета на главной</span><span>Мультибанк</span><span>Металлы</span><span class="eye">◉ &nbsp; ⚙</span></div><section class="summary"><div class="panel"><h4>Активные заявки &nbsp; <small>9</small><span style="float:right">›</span></h4><div class="application">Лизинг<span class="amount">75 000 ₽ <span class="status">НА ПОДПИСЬ</span></span><small>09.04.2026 <span style="float:right">2 из 5 ◌</span></small></div><div class="application">Факторинг<span class="amount">120 000 ₽</span><small>08.04.2026</small></div></div><div class="panel"><h4>Индикатор риска <span style="float:right">›</span></h4><div class="risk"><span style="color:#00bb65">♧</span><strong>Низкий риск</strong><small>Действия компании</small></div></div><div class="adtiles"><div class="tile">Как получить деньги<br>на бизнес<b>↗</b></div><div class="tile"><b>АЛЬФА–<br>САММИТ</b></div></div></section>${footer}<button class="floathelp" aria-label="Открыть новостную ленту" onclick="location.href='news.html?companyId='+encodeURIComponent(CompanyContext.current.id)">☏</button>`}
 if(page==='news'){
  const chips=[['Все новости',null],['Развитие бизнеса',/развит|бизнес|масштаб|расшир/i],['Налоги',/налог/i],['Финансы',/финанс|ставк|кредит|облигац|валют|денежн|факторинг/i],['Госзакупки',/закуп|тендер|гос/i]];
  $('#app').innerHTML=`<div class="pagehead"><div><div class="eyebrow">Бизнес в фокусе</div><h1>Новостная лента</h1><p>Персональные инсайты для вашей компании. Без лишнего.</p></div><div class="headbuttons"><a href="home.html" class="btn">${icon('home')}На главную</a>${chatButton()}</div></div><section class="newshero"><div><div class="eyebrow">Идеи, которые двигают вперёд</div><h2>Ваш бизнес.<br>На шаг впереди.</h2><p>Инсайты от AI-агента Event-Intel: что произошло,<br>почему это важно для вас и что делать дальше.</p><p class="heroprofile" id="companyProfileLine"></p></div><div class="orb">✦</div></section><div class="filterbar">${chips.map(([t],i)=>`<button class="chip ${!i?'selected':''}" data-filter="${t}">${t}</button>`).join('')}<input class="search" type="search" placeholder="Поиск по инсайтам (запрос к AI-агенту)" aria-label="Поиск по инсайтам"></div><section class="newsgrid" id="newsgrid" aria-live="polite"></section><div class="morewrap" id="morewrap"></div><p class="note">Лента строится по GET /api/v1/companies/{id}/insights: AI-агент учитывает ОКВЭД, контрагентов и продукты банка.</p>${footer}`;
- let filter='Все новости', query='', items=[], nextCursor=null, loading=false;
+ let filter='Все новости', query='', items=[], nextCursor=null, loading=false, loadVersion=0;
  const grid=$('#newsgrid'), morewrap=$('#morewrap');
  function visible(){const rx=chips.find(([t])=>t===filter)?.[1];return rx?items.filter(n=>rx.test(n.title+' '+(n.summary||''))):items}
  function render(){
@@ -35,17 +36,19 @@ if(page==='news'){
   const lm=$('#loadMore');if(lm)lm.onclick=()=>load(false);
  }
  async function load(reset=true){
-  if(loading)return;loading=true;
+  if(loading&&!reset)return;
+  const version=reset?++loadVersion:loadVersion;loading=true;
   const companyId=CompanyContext.current?.id;
   if(reset){grid.innerHTML='<p class="empty" style="grid-column:1/-1">Загружаем персональную ленту инсайтов…</p>';morewrap.innerHTML='';}
   try{
    if(!companyId)throw new Error('Компания не выбрана. Вернитесь в «Мои компании».');
    const result=await Backend.insights(companyId,{q:query||undefined,cursor:reset?undefined:nextCursor||undefined,limit:20});
+   if(version!==loadVersion)return;
    items=reset?(result.items||[]):items.concat(result.items||[]);
    nextCursor=result.next_cursor||null;
    render();
-  }catch(error){grid.innerHTML=`<p class="empty" style="grid-column:1/-1">${esc(error.message)}</p>`;}
-  finally{loading=false;}
+  }catch(error){if(version===loadVersion)grid.innerHTML=`<p class="empty" style="grid-column:1/-1">${esc(error.message)}</p>`;}
+  finally{if(version===loadVersion)loading=false;}
  }
  document.querySelectorAll('[data-filter]').forEach(b=>b.onclick=()=>{filter=b.dataset.filter;document.querySelectorAll('[data-filter]').forEach(x=>x.classList.toggle('selected',x===b));render()});
  let timer;$('.search').addEventListener('input',e=>{clearTimeout(timer);timer=setTimeout(()=>{query=e.target.value.trim();load(true)},400)});
@@ -84,6 +87,7 @@ if(page==='chat'){
   async function boot(){
    try{insight=await Backend.insight(insightId);}
    catch(error){$('#chatTitle').textContent='Инсайт недоступен';$('#insightContext').textContent='';notice.hidden=false;notice.textContent='Не удалось загрузить инсайт: '+(error.message||'попробуйте позже.');return;}
+   if(insight.company_id!==CompanyContext.current?.id){$('#chatTitle').textContent='Инсайт другой компании';$('#insightContext').textContent='';notice.hidden=false;notice.textContent='Откройте этот инсайт из ленты соответствующей компании.';return;}
    $('#chatTitle').textContent=insight.title;$('#chatTitle').title=insight.title;
    document.title=(insight.title||'AI-ассистент')+' — Альфа-Бизнес';
    $('#insightContext').textContent=insight.event_facts||insight.summary||'';
@@ -95,24 +99,27 @@ if(page==='chat'){
   }
   async function send(t){
    t=String(t||'').trim();
-   if(!t||busy||limitReached||!thread)return;
+    if(!t||busy||limitReached||!thread)return false;
    const optimistic=messages.push({role:'user',content:t})-1;
    renderMessages();showTyping();busy=true;sendBtn.disabled=true;notice.hidden=true;
    try{
     const exchange=await Backend.sendChatMessage(thread.id,t);
     messages[optimistic]=exchange.user?.content?{id:exchange.user.id,role:'user',content:exchange.user.content}:{role:'user',content:t};
-    messages.push({id:exchange.assistant?.id,role:'assistant',content:(exchange.assistant?.content||'').trim()});
-    touchChat();
+     messages.push({id:exchange.assistant?.id,role:'assistant',content:(exchange.assistant?.content||'').trim()});
+     touchChat();
+     return true;
    }catch(error){
     messages.splice(optimistic,1);
-    notice.hidden=false;notice.textContent=error.message||'Не удалось отправить сообщение.';
-    if(error.code==='limit_reached'){limitReached=true;sendBtn.disabled=true;input.placeholder='Лимит сообщений в этом чате достигнут';}
+     notice.hidden=false;notice.textContent=error.message||'Не удалось отправить сообщение.';
+     if(error.code==='limit_reached'){limitReached=true;sendBtn.disabled=true;input.placeholder='Лимит сообщений в этом чате достигнут';}
+     return false;
    }finally{
     hideTyping();busy=false;if(!limitReached)sendBtn.disabled=false;renderMessages();
    }
   }
-  composer.onsubmit=e=>{e.preventDefault();send(input.value);input.value=''};
-  input.onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();send(e.target.value);e.target.value=''}};
+   async function submitInput(){const value=input.value;if(await send(value)&&input.value===value)input.value=''}
+   composer.onsubmit=e=>{e.preventDefault();submitInput()};
+   input.onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();submitInput()}};
   document.querySelectorAll('[data-prompt]').forEach(b=>b.onclick=()=>send(b.dataset.prompt));
   boot();
  }

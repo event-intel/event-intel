@@ -20,7 +20,49 @@ func (a testAccess) HasAccess(_ context.Context, _ uuid.UUID, companyID string) 
 }
 
 type testRepository struct {
-	items map[uuid.UUID]Insight
+	items             map[uuid.UUID]Insight
+	personalizedCache map[string]map[int]uuid.UUID
+}
+
+func (r *testRepository) PersistPersonalizedCache(_ context.Context, _ string, _ uuid.UUID, queryHash string, position int, insightID uuid.UUID) error {
+	if r.personalizedCache == nil {
+		r.personalizedCache = make(map[string]map[int]uuid.UUID)
+	}
+	if r.personalizedCache[queryHash] == nil {
+		r.personalizedCache[queryHash] = make(map[int]uuid.UUID)
+	}
+	r.personalizedCache[queryHash][position] = insightID
+	return nil
+}
+
+func (r *testRepository) ListPersonalized(_ context.Context, companyID string, _ uuid.UUID, queryHash string, offset, limit int) ([]InsightCard, bool, error) {
+	cache := r.personalizedCache[queryHash]
+	cards := make([]InsightCard, 0, limit+1)
+	for position := offset; position < offset+limit+1; position++ {
+		insightID, ok := cache[position]
+		if !ok {
+			break
+		}
+		insight, ok := r.items[insightID]
+		if !ok || insight.CompanyID != companyID {
+			continue
+		}
+		cards = append(cards, InsightCard{ID: insight.ID, CompanyID: insight.CompanyID, Title: insight.Title, Summary: insight.Summary})
+	}
+	hasMore := len(cards) > limit
+	if hasMore {
+		cards = cards[:limit]
+	}
+	return cards, hasMore, nil
+}
+
+func (r *testRepository) PrunePersonalizedCache(_ context.Context, _ string, _ uuid.UUID, queryHash string, maxCount int) error {
+	for position := range r.personalizedCache[queryHash] {
+		if position >= maxCount {
+			delete(r.personalizedCache[queryHash], position)
+		}
+	}
+	return nil
 }
 
 func (r *testRepository) Get(_ context.Context, insightID uuid.UUID) (Insight, error) {
@@ -213,24 +255,59 @@ func (failingMLClient) PersonalizedFeed(context.Context, string, string, int32, 
 
 func TestListFallsBackToCachedInsightsWhenMLFails(t *testing.T) {
 	companyID := "U_67"
-	cachedID := uuid.New()
+	firstID, secondID := uuid.New(), uuid.New()
 	repo := &testRepository{items: map[uuid.UUID]Insight{
-		cachedID: {
-			ID:         cachedID,
+		firstID: {
+			ID:         firstID,
 			CompanyID:  companyID,
-			Title:      "Cached Insight",
+			Title:      "First cached insight",
 			Summary:    "Summary of cached insight",
 			EventFacts: "Facts",
 			CreatedAt:  time.Now(),
 		},
+		secondID: {ID: secondID, CompanyID: companyID, Title: "Second cached insight", EventFacts: "Facts", CreatedAt: time.Now()},
 	}}
+	userID := uuid.New()
+	queryHash := hashQuery("")
+	_ = repo.PersistPersonalizedCache(context.Background(), companyID, userID, queryHash, 0, firstID)
+	_ = repo.PersistPersonalizedCache(context.Background(), companyID, userID, queryHash, 1, secondID)
 	svc := NewService(repo, testAccess{allowed: map[string]bool{companyID: true}}, failingMLClient{})
 
-	page, err := svc.List(context.Background(), uuid.New(), companyID, "", "", 10)
+	page, err := svc.List(context.Background(), userID, companyID, "", "", 1)
 	if err != nil {
 		t.Fatalf("expected fallback to cached insights, got error: %v", err)
 	}
-	if len(page.Items) != 1 || page.Items[0].ID != cachedID {
-		t.Fatalf("expected cached insight in page, got %+v", page.Items)
+	if len(page.Items) != 1 || page.Items[0].ID != firstID || page.NextCursor == "" {
+		t.Fatalf("expected first cached insight and cursor, got %+v", page)
+	}
+
+	page, err = svc.List(context.Background(), userID, companyID, "", page.NextCursor, 1)
+	if err != nil {
+		t.Fatalf("expected second cached page, got error: %v", err)
+	}
+	if len(page.Items) != 1 || page.Items[0].ID != secondID || page.NextCursor != "" {
+		t.Fatalf("expected second cached insight without cursor, got %+v", page)
+	}
+}
+
+func TestListRemovesStaleCacheTailWhenMLReturnsEndOfFeed(t *testing.T) {
+	companyID := "U_67"
+	userID := uuid.New()
+	queryHash := hashQuery("")
+	repo := &testRepository{
+		items: map[uuid.UUID]Insight{},
+		personalizedCache: map[string]map[int]uuid.UUID{
+			queryHash: {0: uuid.New(), 1: uuid.New()},
+		},
+	}
+	ml := &testMLClient{response: &agentpb.PersonalizedFeedResponse{CompanyId: companyID}}
+	service := NewService(repo, testAccess{allowed: map[string]bool{companyID: true}}, ml)
+
+	page, err := service.List(context.Background(), userID, companyID, "", "", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Items) != 0 || len(repo.personalizedCache[queryHash]) != 0 {
+		t.Fatalf("expected empty page and cache, got page=%+v cache=%+v", page, repo.personalizedCache[queryHash])
 	}
 }

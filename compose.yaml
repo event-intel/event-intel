@@ -13,12 +13,25 @@ services:
       - ./backend/migrations/000001_users.up.sql:/docker-entrypoint-initdb.d/001_backend_users.sql:ro
       - ./backend/migrations/000002_companies.up.sql:/docker-entrypoint-initdb.d/002_backend_companies.sql:ro
       - ./backend/migrations/000003_insights_chat.up.sql:/docker-entrypoint-initdb.d/003_backend_insights_chat.sql:ro
+      - ./backend/migrations/000004_personalized_cache.up.sql:/docker-entrypoint-initdb.d/004_backend_personalized_cache.sql:ro
       - ./ml/migrations/000001_ml_init.up.sql:/docker-entrypoint-initdb.d/101_ml_init.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres -d event_intel"]
       interval: 5s
       timeout: 5s
       retries: 10
+
+  db-migrate:
+    image: pgvector/pgvector:pg16
+    environment:
+      PGPASSWORD: postgres
+    entrypoint: ["psql"]
+    command: ["-h", "postgres", "-U", "postgres", "-d", "event_intel", "-v", "ON_ERROR_STOP=1", "-f", "/migrations/000004_personalized_cache.up.sql"]
+    volumes:
+      - ./backend/migrations/000004_personalized_cache.up.sql:/migrations/000004_personalized_cache.up.sql:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
 
   ml:
     build:
@@ -34,7 +47,7 @@ services:
       REASONER_LLM_MODEL: "${REASONER_LLM_MODEL:-deepseek/deepseek-v4.1-flash}"
       CHAT_LLM_MODEL: "${CHAT_LLM_MODEL:-deepseek/deepseek-v4.1-flash}"
       EMBEDDING_MODEL: "text-embedding-3-small"
-      LLM_API_KEY: "${LLM_API_KEY:-sk-YJkUhu8medmTENALbK1DXg}"
+      LLM_API_KEY: "${LLM_API_KEY:-}"
       LLM_BASE_URL: "${LLM_BASE_URL:-https://changellenge.up.railway.app/v1}"
       LLM_FALLBACK_BASE_URL: "${LLM_FALLBACK_BASE_URL:-https://api.alfahack-gateway26.ru/v1}"
       BACKEND_GRPC_ADDR: "backend:50051"
@@ -45,8 +58,8 @@ services:
       - "8000:8000"
       - "50052:50052"
     depends_on:
-      postgres:
-        condition: service_healthy
+      db-migrate:
+        condition: service_completed_successfully
 
   ml-news-worker:
     build:
@@ -63,12 +76,12 @@ services:
       REASONER_LLM_MODEL: "${REASONER_LLM_MODEL:-deepseek/deepseek-v4.1-flash}"
       CHAT_LLM_MODEL: "${CHAT_LLM_MODEL:-deepseek/deepseek-v4.1-flash}"
       EMBEDDING_MODEL: "text-embedding-3-small"
-      LLM_API_KEY: "${LLM_API_KEY:-sk-YJkUhu8medmTENALbK1DXg}"
+      LLM_API_KEY: "${LLM_API_KEY:-}"
       LLM_BASE_URL: "${LLM_BASE_URL:-https://changellenge.up.railway.app/v1}"
       LLM_FALLBACK_BASE_URL: "${LLM_FALLBACK_BASE_URL:-https://api.alfahack-gateway26.ru/v1}"
     depends_on:
-      postgres:
-        condition: service_healthy
+      db-migrate:
+        condition: service_completed_successfully
     volumes:
       - ./data/analytics:/app/data/analytics:ro
 
@@ -83,8 +96,8 @@ services:
     volumes:
       - ./data:/data:ro
     depends_on:
-      postgres:
-        condition: service_healthy
+      db-migrate:
+        condition: service_completed_successfully
 
   backend:
     build:
@@ -101,8 +114,8 @@ services:
       - "8080:8080"
       - "50051:50051"
     depends_on:
-      postgres:
-        condition: service_healthy
+      db-migrate:
+        condition: service_completed_successfully
       company-seeder:
         condition: service_completed_successfully
       ml:
@@ -126,8 +139,8 @@ services:
     volumes:
       - auth-stub-data:/data
     depends_on:
-      postgres:
-        condition: service_healthy
+      db-migrate:
+        condition: service_completed_successfully
       company-seeder:
         condition: service_completed_successfully
 
