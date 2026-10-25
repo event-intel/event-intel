@@ -85,8 +85,9 @@ class Embedder:
                     model=self.model_name
                 )
                 return [self._pad_vector(item.embedding) for item in response.data]
-            except Exception:
-                pass
+            except Exception as e:
+                logger.warning("External embedding API is unavailable; using local model: %s", e)
+                self._client = None
 
         # 2. Локальная нейросеть fastembed (высокая точность семантического сравнения)
         model = get_fastembed_model()

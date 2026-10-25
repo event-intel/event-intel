@@ -25,7 +25,7 @@ function chatButton(){return `<button class="btn" id="chatsButton">${icon('chat'
 if(page==='original'||page==='home'){$('#app').innerHTML=`<div class="actions"><button class="btn" data-demo="Скачать выписку">${icon('file')}Скачать выписку</button><button class="btn" data-demo="Импорт платежей">${icon('file')}Импорт платежей</button><button class="btn" data-demo="Создать платёж">${icon('plus')}Создать платёж</button><button class="btn gray" data-demo="Ещё">Ещё</button></div><section class="balance"><div class="balance-grid"><div class="balance-card"><h1 class="total">2 524 550 000,00 RUB</h1><div class="muted">↳ 10 800 570 344,95 RUB с овердрафтом</div><div class="currency">4 000,00 CNY &nbsp; · &nbsp; 40 000,00 KZT &nbsp; · &nbsp; <span class="square" style="padding:3px 6px">+5</span></div><div class="credit"><span style="color:#00c965">⊕</span> Переводите себе бесплатно &nbsp;<strong>5 000 000 ₽</strong> &nbsp;<b class="approved">ОДОБРЕНО</b></div><div class="accounts"><span class="square">▣</span><div>Счета<small>8 в рублях, 2 в валюте</small></div><div class="second"><span class="square">＋</span><div>Заказать<br>бизнес-карту</div></div></div></div><div class="balance-card work"><h4>Дела в работе</h4>${['Подписать и отправить','В работе у банка','Отклонённые','Черновики','Оплатить','Доработать','Принять предложение'].map((t,i)=>`<div class="workline"><span>${t}</span><b class="count ${i>2?'gray':''}">${[1,7,4,1,1,0,3][i]}</b></div>`).join('')}</div><div class="promo"><img src="assets/card-promo.jpg" alt="Умная карта для всех. Кешбэк, бонусы и удобные платежи"></div></div><div class="balance-foot"><span>Реквизиты</span><span>Тариф</span></div></section><div class="tabs"><span class="selected">Сводка</span><span>Счета на главной</span><span>Мультибанк</span><span>Металлы</span><span class="eye">◉ &nbsp; ⚙</span></div><section class="summary"><div class="panel"><h4>Активные заявки &nbsp; <small>9</small><span style="float:right">›</span></h4><div class="application">Лизинг<span class="amount">75 000 ₽ <span class="status">НА ПОДПИСЬ</span></span><small>09.04.2026 <span style="float:right">2 из 5 ◌</span></small></div><div class="application">Факторинг<span class="amount">120 000 ₽</span><small>08.04.2026</small></div></div><div class="panel"><h4>Индикатор риска <span style="float:right">›</span></h4><div class="risk"><span style="color:#00bb65">♧</span><strong>Низкий риск</strong><small>Действия компании</small></div></div><div class="adtiles"><div class="tile">Как получить деньги<br>на бизнес<b>↗</b></div><div class="tile"><b>АЛЬФА–<br>САММИТ</b></div></div></section>${footer}<button class="floathelp" aria-label="Открыть новостную ленту" onclick="location.href='news.html?companyId='+encodeURIComponent(CompanyContext.current.id)">☏</button>`}
 if(page==='news'){
  const chips=[['Все новости',null],['Развитие бизнеса',/развит|бизнес|масштаб|расшир/i],['Налоги',/налог/i],['Финансы',/финанс|ставк|кредит|облигац|валют|денежн|факторинг/i],['Госзакупки',/закуп|тендер|гос/i]];
- $('#app').innerHTML=`<div class="pagehead"><div><div class="eyebrow">Бизнес в фокусе</div><h1>Новостная лента</h1><p>Персональные инсайты для вашей компании. Без лишнего.</p></div><div class="headbuttons"><a href="home.html" class="btn">${icon('home')}На главную</a>${chatButton()}</div></div><section class="newshero"><div><div class="eyebrow">Идеи, которые двигают вперёд</div><h2>Ваш бизнес.<br>На шаг впереди.</h2><p>Инсайты от AI-агента Event-Intel: что произошло,<br>почему это важно для вас и что делать дальше.</p><p class="heroprofile" id="companyProfileLine"></p></div><div class="orb">✦</div></section><div class="filterbar">${chips.map(([t],i)=>`<button class="chip ${!i?'selected':''}" data-filter="${t}">${t}</button>`).join('')}<input class="search" type="search" placeholder="Поиск по инсайтам (запрос к AI-агенту)" aria-label="Поиск по инсайтам"></div><section class="newsgrid" id="newsgrid" aria-live="polite"></section><div class="morewrap" id="morewrap"></div><p class="note">Лента строится по GET /api/v1/companies/{id}/insights: AI-агент учитывает ОКВЭД, контрагентов и продукты банка.</p>${footer}`;
+  $('#app').innerHTML=`<div class="pagehead"><div><div class="eyebrow">Бизнес в фокусе</div><h1>Новостная лента</h1><p>Персональные инсайты для вашей компании. Без лишнего.</p></div><div class="headbuttons"><a href="home.html" class="btn">${icon('home')}На главную</a>${chatButton()}</div></div><section class="newshero"><div><div class="eyebrow">Идеи, которые двигают вперёд</div><h2>Ваш бизнес.<br>На шаг впереди.</h2><p>Инсайты от AI-агента Event-Intel: что произошло,<br>почему это важно для вас и что делать дальше.</p><p class="heroprofile" id="companyProfileLine"></p></div><div class="orb">✦</div></section><div class="filterbar">${chips.map(([t],i)=>`<button class="chip ${!i?'selected':''}" data-filter="${t}">${t}</button>`).join('')}<input class="search" type="search" placeholder="Поиск по инсайтам (запрос к AI-агенту)" aria-label="Поиск по инсайтам"></div><section class="newsgrid" id="newsgrid" aria-live="polite"></section><div class="morewrap" id="morewrap"></div>${footer}`;
  let filter='Все новости', query='', items=[], nextCursor=null, loading=false, loadVersion=0;
  const grid=$('#newsgrid'), morewrap=$('#morewrap');
  function visible(){const rx=chips.find(([t])=>t===filter)?.[1];return rx?items.filter(n=>rx.test(n.title+' '+(n.summary||''))):items}
@@ -35,19 +35,24 @@ if(page==='news'){
   morewrap.innerHTML=nextCursor?'<button class="btn gray" id="loadMore">Показать ещё</button>':'';
   const lm=$('#loadMore');if(lm)lm.onclick=()=>load(false);
  }
- async function load(reset=true){
-  if(loading&&!reset)return;
-  const version=reset?++loadVersion:loadVersion;loading=true;
-  const companyId=CompanyContext.current?.id;
-  if(reset){grid.innerHTML='<p class="empty" style="grid-column:1/-1">Загружаем персональную ленту инсайтов…</p>';morewrap.innerHTML='';}
-  try{
-   if(!companyId)throw new Error('Компания не выбрана. Вернитесь в «Мои компании».');
-   const result=await Backend.insights(companyId,{q:query||undefined,cursor:reset?undefined:nextCursor||undefined,limit:20});
-   if(version!==loadVersion)return;
-   items=reset?(result.items||[]):items.concat(result.items||[]);
-   nextCursor=result.next_cursor||null;
-   render();
-  }catch(error){if(version===loadVersion)grid.innerHTML=`<p class="empty" style="grid-column:1/-1">${esc(error.message)}</p>`;}
+  async function load(reset=true){
+   if(loading&&!reset)return;
+   const version=reset?++loadVersion:loadVersion;loading=true;
+   const companyId=CompanyContext.current?.id;
+   if(reset&&!items.length){grid.innerHTML='<p class="empty" style="grid-column:1/-1">Загружаем персональную ленту инсайтов…</p>';morewrap.innerHTML='';}
+   try{
+    if(!companyId)throw new Error('Компания не выбрана. Вернитесь в «Мои компании».');
+    if(reset){
+     const cached=await Backend.insights(companyId,{q:query||undefined,limit:20,cached:true});
+     if(version!==loadVersion)return;
+     if(cached.items?.length){items=cached.items;nextCursor=cached.next_cursor||null;render();}
+    }
+    const result=await Backend.insights(companyId,{q:query||undefined,cursor:reset?undefined:nextCursor||undefined,limit:20});
+    if(version!==loadVersion)return;
+    items=reset?(result.items||[]):items.concat(result.items||[]);
+    nextCursor=result.next_cursor||null;
+    render();
+   }catch(error){if(version===loadVersion&&!items.length)grid.innerHTML=`<p class="empty" style="grid-column:1/-1">${esc(error.message)}</p>`;}
   finally{if(version===loadVersion)loading=false;}
  }
  document.querySelectorAll('[data-filter]').forEach(b=>b.onclick=()=>{filter=b.dataset.filter;document.querySelectorAll('[data-filter]').forEach(x=>x.classList.toggle('selected',x===b));render()});
@@ -66,7 +71,7 @@ if(page==='chat'){
  if(!insightId){
   $('#app').innerHTML=`<div class="pagehead"><h1>Чат не найден</h1><a class="btn" href="news.html">← К новостям</a></div><p>Откройте инсайт в ленте и нажмите «Уточнить у нейросети», чтобы начать обсуждение.</p>`;
  }else{
-  $('#app').innerHTML=`<div class="chatlayout"><div class="pagehead"><div><div class="eyebrow">AI-ассистент · Event-Intel</div><h1 class="chat-title" id="chatTitle">Загружаем инсайт…</h1></div></div><div class="headbuttons" style="margin-bottom:22px"><a class="btn" href="news.html">← К новостям</a>${chatButton()}</div><section class="chatbox"><div class="context"><small>КОНТЕКСТ ИНСАЙТА</small><span id="insightContext">Загружаем…</span></div><div class="messages" id="messages"></div><p class="chat-error" id="chatNotice" hidden role="alert"></p><div class="suggestions">${['Кратко о главном','Что это значит для нашего бизнеса?','С чего начать?'].map(t=>`<button data-prompt="${t}">${t}</button>`).join('')}</div><form class="composer"><textarea rows="1" placeholder="Задайте вопрос по инсайту…" aria-label="Сообщение" maxlength="4000" required></textarea><button type="submit" aria-label="Отправить сообщение">↑</button></form></section><p class="note">Диалог идёт через бэкенд: POST /api/v1/chats/{id}/messages. Ответы генерирует AI-агент с учётом профиля компании; максимум 20 сообщений в чате.</p>${footer}</div>`;
+   $('#app').innerHTML=`<div class="chatlayout"><div class="pagehead"><div><div class="eyebrow">AI-ассистент · Event-Intel</div><h1 class="chat-title" id="chatTitle">Загружаем инсайт…</h1></div></div><div class="headbuttons" style="margin-bottom:22px"><a class="btn" href="news.html">← К новостям</a>${chatButton()}</div><section class="chatbox"><div class="context"><small>КОНТЕКСТ ИНСАЙТА</small><span id="insightContext">Загружаем…</span></div><div class="messages" id="messages" aria-live="polite"></div><p class="chat-error" id="chatNotice" hidden role="alert"></p><div class="suggestions">${['Кратко о главном','Что это значит для нашего бизнеса?','С чего начать?'].map(t=>`<button data-prompt="${t}">${t}</button>`).join('')}</div><form class="composer"><textarea rows="1" placeholder="Задайте вопрос по инсайту…" aria-label="Сообщение" maxlength="4000" required></textarea><button type="submit" aria-label="Отправить сообщение">↑</button></form></section><p class="note">Диалог идёт через бэкенд: POST /api/v1/chats/{id}/messages. Ответы генерирует AI-агент с учётом профиля компании; максимум 20 сообщений в чате.</p>${footer}</div>`;
   const $msgs=$('#messages'), notice=$('#chatNotice'), composer=$('.composer'), input=$('.composer textarea'), sendBtn=$('.composer button');
   const greeting='Здесь можно обсудить инсайт с AI-ассистентом Event-Intel. Задайте вопрос — ассистент учтёт профиль вашей компании, риски и позицию Альфа-Банка.';
   function renderMessages(){

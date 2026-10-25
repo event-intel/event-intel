@@ -191,10 +191,11 @@ window.Backend = (() => {
   },
 
   /* GET /api/v1/companies/{id}/insights — персональная лента. */
-  insights(companyId, { q, cursor, limit } = {}) {
+  insights(companyId, { q, cursor, limit, cached } = {}) {
    const params = new URLSearchParams();
    if (q) params.set('q', q);
-   if (cursor) params.set('cursor', cursor);
+    if (cursor) params.set('cursor', cursor);
+    if (cached) params.set('cached', 'true');
    params.set('limit', String(limit || 20));
    return request(API_BASE, '/api/v1/companies/' + encodeURIComponent(companyId) + '/insights?' + params, { method: 'GET' });
   },

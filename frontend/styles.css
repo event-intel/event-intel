@@ -23,6 +23,7 @@
 .chat-error{background:#fff2f0;border:1px solid #ffd9d4;color:#c72a20;border-radius:10px;padding:12px 16px;font-size:12px;line-height:1.5;margin:0 0 14px}
 .chat-error[hidden]{display:none}
 .message .ai-label{color:#ef3124}
+.message{white-space:pre-wrap;overflow-wrap:anywhere}
 #typing{opacity:.8}
 .company-success{background:#e9f7ef;color:#257247;border-radius:10px;padding:14px 18px;font-size:13px;line-height:1.5}
 @media(max-width:760px){.company-success{margin:0 15px 12px}}

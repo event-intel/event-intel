@@ -311,3 +311,69 @@ func TestListRemovesStaleCacheTailWhenMLReturnsEndOfFeed(t *testing.T) {
 		t.Fatalf("expected empty page and cache, got page=%+v cache=%+v", page, repo.personalizedCache[queryHash])
 	}
 }
+
+func TestListFallsBackToCacheWhenMLReturnsEmptySuccess(t *testing.T) {
+	companyID := "U_67"
+	userID := uuid.New()
+	cachedID := uuid.New()
+	repo := &testRepository{
+		items: map[uuid.UUID]Insight{
+			cachedID: {ID: cachedID, CompanyID: companyID, Title: "Cached", EventFacts: "Facts"},
+		},
+	}
+	queryHash := hashQuery("")
+	_ = repo.PersistPersonalizedCache(context.Background(), companyID, userID, queryHash, 0, cachedID)
+	service := NewService(repo, testAccess{allowed: map[string]bool{companyID: true}}, &testMLClient{
+		response: &agentpb.PersonalizedFeedResponse{CompanyId: companyID},
+	})
+
+	page, err := service.List(context.Background(), userID, companyID, "", "", 20)
+	if err != nil || len(page.Items) != 1 || page.Items[0].ID != cachedID {
+		t.Fatalf("expected cached fallback, page=%+v error=%v", page, err)
+	}
+}
+
+func TestListFallsBackToCompanyInsightsWhenPersonalizedCacheIsEmpty(t *testing.T) {
+	companyID := "U_67"
+	storedID := uuid.New()
+	repo := &testRepository{items: map[uuid.UUID]Insight{
+		storedID: {ID: storedID, CompanyID: companyID, Title: "Previously generated", EventFacts: "Facts", CreatedAt: time.Now()},
+	}}
+	service := NewService(repo, testAccess{allowed: map[string]bool{companyID: true}}, failingMLClient{})
+
+	page, err := service.List(context.Background(), uuid.New(), companyID, "", "", 20)
+	if err != nil || len(page.Items) != 1 || page.Items[0].ID != storedID {
+		t.Fatalf("expected company insight fallback, page=%+v error=%v", page, err)
+	}
+}
+
+func TestListDoesNotUseCompanyFallbackForSearch(t *testing.T) {
+	companyID := "U_67"
+	storedID := uuid.New()
+	repo := &testRepository{items: map[uuid.UUID]Insight{
+		storedID: {ID: storedID, CompanyID: companyID, Title: "Unrelated", EventFacts: "Facts", CreatedAt: time.Now()},
+	}}
+	service := NewService(repo, testAccess{allowed: map[string]bool{companyID: true}}, failingMLClient{})
+
+	_, err := service.List(context.Background(), uuid.New(), companyID, "specific query", "", 20)
+	if err == nil {
+		t.Fatal("expected ML error instead of unrelated company fallback")
+	}
+}
+
+func TestListCachedPrefersMoreCompleteCompanyFeed(t *testing.T) {
+	companyID := "U_67"
+	userID := uuid.New()
+	firstID, secondID := uuid.New(), uuid.New()
+	repo := &testRepository{items: map[uuid.UUID]Insight{
+		firstID:  {ID: firstID, CompanyID: companyID, Title: "First", EventFacts: "Facts", CreatedAt: time.Now()},
+		secondID: {ID: secondID, CompanyID: companyID, Title: "Second", EventFacts: "Facts", CreatedAt: time.Now().Add(-time.Minute)},
+	}}
+	_ = repo.PersistPersonalizedCache(context.Background(), companyID, userID, hashQuery(""), 0, firstID)
+	service := NewService(repo, testAccess{allowed: map[string]bool{companyID: true}}, failingMLClient{})
+
+	page, err := service.ListCached(context.Background(), userID, companyID, "", "", 20)
+	if err != nil || len(page.Items) != 2 {
+		t.Fatalf("expected complete company feed, page=%+v error=%v", page, err)
+	}
+}

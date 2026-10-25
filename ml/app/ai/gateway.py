@@ -45,7 +45,6 @@ def get_api_key() -> Optional[str]:
         or os.environ.get("OPENAI_API_KEY")
     )
 
-
 def get_base_urls() -> List[str]:
     configured = os.environ.get("LLM_BASE_URL")
     configured_fallback = os.environ.get("LLM_FALLBACK_BASE_URL")

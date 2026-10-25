@@ -10,7 +10,7 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 )
 
-const DefaultRPCTimeout = 120 * time.Second
+const DefaultRPCTimeout = 5 * time.Minute
 
 type Client struct {
 	connection *grpc.ClientConn
