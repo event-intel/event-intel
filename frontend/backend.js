@@ -151,16 +151,36 @@ window.Backend = (() => {
    return { accessToken: sessionData.accessToken, expiresAt: sessionData.expiresAt, user, companies: sessionData.companies };
   },
 
-  /* Компании пользователя приходят в ответе /login (отдельной ручки списка нет). */
+  /* Компании пользователя: компании из сессии auth-stub и реальные компании из core backend. */
   async listCompanies(token) {
    const s = requireSession(token);
    const server = (s.companies || []).map(({ id, name }) => ({ id: String(id), name }));
-   const demo = localCompanies(s.user).map(({ id, name }) => ({ id, name, demo: true }));
-   return [...server, ...demo];
+   let backendCompanies = [];
+   try {
+    const list = await request(API_BASE, '/api/v1/companies', { method: 'GET' });
+    if (Array.isArray(list)) {
+     backendCompanies = list.map(c => ({ id: c.id, name: c.name || ('Компания ' + c.id), synthetic: c.id }));
+    }
+   } catch {}
+   const map = await ensureCompanyMap().catch(() => []);
+   const seen = new Set();
+   const result = [];
+   for (const c of backendCompanies) {
+    seen.add(c.id);
+    result.push(c);
+   }
+   for (const c of server) {
+    const synthetic = map.find(m => m.stubId === c.id)?.synthetic || c.id;
+    if (!seen.has(synthetic)) {
+     seen.add(synthetic);
+     result.push(c);
+    }
+   }
+   return result;
   },
 
   /* token, id: numeric stub id -> резолвит synthetic_u через auth-stub;
-     synthetic_u (U_67) -> проверяет доступ и грузит профиль через core backend. */
+     synthetic_u (U_67, U_...) -> проверяет доступ и грузит профиль через core backend. */
   async getCompany(token, id) {
    requireSession(token);
    const value = String(id == null ? '' : id);
@@ -175,11 +195,11 @@ window.Backend = (() => {
     rememberMapEntry({ stubId: value, synthetic, name });
     return { id: synthetic, stubId: value, name };
    }
-   const local = localCompanies(requireSession(token).user).find(c => c.id === value);
-   if (local) throw new Error('Демо-компания сохранена только в этом браузере. Выберите компанию, подключённую к серверу.');
    const profile = await request(API_BASE, '/api/v1/companies/' + encodeURIComponent(value), { method: 'GET' });
    const entry = (await ensureCompanyMap().catch(() => [])).find(m => m.synthetic === value);
-   return { id: value, name: entry?.name || profile.main_okved_name || ('Компания ' + value), profile };
+   const name = profile.name || entry?.name || profile.main_okved_name || ('Компания ' + value);
+   rememberMapEntry({ stubId: value, synthetic: value, name });
+   return { id: value, name, profile };
   },
 
   /* GET /api/v1/users/me — проверка живости токена. */
@@ -223,18 +243,38 @@ window.Backend = (() => {
    return request(API_BASE, '/api/v1/chats/' + encodeURIComponent(chatId) + '/messages', { method: 'POST', body: { content } });
   },
 
-  /* Бэкенд не предоставляет создание компаний — форма add-company остаётся локальной демо. */
+  /* POST /api/v1/companies/{id}/insights/generate — сгенерировать персональную ленту инсайтов. */
+  generateFeed(companyId) {
+   return request(API_BASE, '/api/v1/companies/' + encodeURIComponent(companyId) + '/insights/generate', { method: 'POST' });
+  },
+
+  /* Создать компанию на core backend (POST /api/v1/companies). */
   async createCompany(token, data) {
-   const user = requireSession(token).user;
-   const company = { type: data.type, name: String(data.name || '').trim(), industries: Array.isArray(data.industries) ? [...new Set(data.industries.map(v => String(v).trim()).filter(Boolean))] : [], country: String(data.country || '').trim(), city: String(data.city || '').trim() };
-   if (!['ИП', 'ООО'].includes(company.type) || !company.name || !company.industries.length || !company.country || !company.city) throw new Error('Заполните все поля компании.');
-   if (company.name.length > 160 || company.country.length > 80 || company.city.length > 100 || company.industries.some(v => v.length > 100)) throw new Error('Проверьте длину значений в форме.');
-   const record = { ...company, id: 'company-' + crypto.randomUUID() };
-   const key = 'alfa-companies:' + encodeURIComponent(user.id);
-   const list = localCompanies(user);
-   list.push(record);
-   localStorage.setItem(key, JSON.stringify(list));
-   return { ...record };
+   requireSession(token);
+   const company = {
+    type: data.type || 'ООО',
+    name: String(data.name || '').trim(),
+    industries: Array.isArray(data.industries)
+     ? [...new Set(data.industries.map(v => String(v).trim()).filter(Boolean))]
+     : String(data.industries || '').split(/[,;\n]/).map(v => v.trim()).filter(Boolean),
+    country: String(data.country || '').trim(),
+    city: String(data.city || '').trim()
+   };
+   if (!['ИП', 'ООО'].includes(company.type) || !company.name || !company.industries.length || !company.country || !company.city) {
+    throw new Error('Заполните все поля компании.');
+   }
+   if (company.name.length > 160 || company.country.length > 80 || company.city.length > 100 || company.industries.some(v => v.length > 100)) {
+    throw new Error('Проверьте длину значений в форме.');
+   }
+   const created = await request(API_BASE, '/api/v1/companies', { method: 'POST', body: company });
+   const record = {
+    id: created.synthetic_u,
+    synthetic: created.synthetic_u,
+    name: created.name || company.name,
+    profile: created
+   };
+   rememberMapEntry({ stubId: created.synthetic_u, synthetic: created.synthetic_u, name: record.name });
+   return record;
   }
  };
 })();
