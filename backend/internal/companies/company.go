@@ -4,7 +4,6 @@ import "time"
 
 type Company struct {
 	SyntheticU          string    `json:"synthetic_u"`
-	Name                string    `json:"name,omitempty"`
 	GroupID             string    `json:"group_id"`
 	OrgType             string    `json:"org_type"`
 	OkfsName            string    `json:"okfs_name"`
