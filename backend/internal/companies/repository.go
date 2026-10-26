@@ -31,20 +31,10 @@ func (c *PostgresAccessChecker) HasAccess(ctx context.Context, userID uuid.UUID,
 	return allowed, err
 }
 
-type UserCompanyRecord struct {
-	ID        string `json:"id"`
-	Name      string `json:"name"`
-	OrgType   string `json:"org_type,omitempty"`
-	City      string `json:"city,omitempty"`
-	OkvedName string `json:"okved_name,omitempty"`
-}
-
 type Repository interface {
 	GetByID(ctx context.Context, id string) (*Company, error)
 	GetRelatedCompanies(ctx context.Context, id string, maxCounterparties int) (*RelatedCompaniesResult, error)
 	UpsertCompany(ctx context.Context, c *Company) error
-	CreateCompany(ctx context.Context, userID uuid.UUID, c *Company) error
-	ListUserCompanies(ctx context.Context, userID uuid.UUID) ([]UserCompanyRecord, error)
 }
 
 type PostgresRepository struct {
@@ -58,7 +48,7 @@ func NewPostgresRepository(pool *pgxpool.Pool) *PostgresRepository {
 func (r *PostgresRepository) GetByID(ctx context.Context, id string) (*Company, error) {
 	query := `
 	SELECT
-		synthetic_u, COALESCE(name, ''), group_id, org_type, okfs_name,
+		synthetic_u, group_id, org_type, okfs_name,
 		company_age_gradation, eco_mark_label, main_okved_code,
 		main_okved_name, revenue_company, cl_type,
 		has_rko, has_guarantee, has_loan, has_leasing,
@@ -71,7 +61,7 @@ func (r *PostgresRepository) GetByID(ctx context.Context, id string) (*Company, 
 	`
 	var c Company
 	err := r.pool.QueryRow(ctx, query, id).Scan(
-		&c.SyntheticU, &c.Name, &c.GroupID, &c.OrgType, &c.OkfsName,
+		&c.SyntheticU, &c.GroupID, &c.OrgType, &c.OkfsName,
 		&c.CompanyAgeGradation, &c.EcoMarkLabel, &c.MainOkvedCode,
 		&c.MainOkvedName, &c.RevenueCompany, &c.ClType,
 		&c.HasRKO, &c.HasGuarantee, &c.HasLoan, &c.HasLeasing,
@@ -227,89 +217,4 @@ func (r *PostgresRepository) UpsertCompany(ctx context.Context, c *Company) erro
 		c.WorkersFNS, c.WorkersSpark, c.City, c.Region,
 	)
 	return err
-}
-
-func (r *PostgresRepository) CreateCompany(ctx context.Context, userID uuid.UUID, c *Company) error {
-	tx, err := r.pool.Begin(ctx)
-	if err != nil {
-		return fmt.Errorf("begin tx: %w", err)
-	}
-	defer tx.Rollback(ctx)
-
-	companyQuery := `
-	INSERT INTO companies (
-		synthetic_u, name, group_id, org_type, okfs_name,
-		company_age_gradation, eco_mark_label, main_okved_code,
-		main_okved_name, revenue_company, cl_type,
-		has_rko, has_guarantee, has_loan, has_leasing,
-		has_deposit, has_salary_project, has_factoring,
-		fts_flag, fts_country_name, negative_mark,
-		workers_fns, workers_spark, city, region,
-		created_at, updated_at
-	) VALUES (
-		$1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
-		$11, $12, $13, $14, $15, $16, $17, $18, $19, $20,
-		$21, $22, $23, $24, $25, now(), now()
-	)
-	ON CONFLICT (synthetic_u) DO UPDATE SET
-		name = EXCLUDED.name,
-		org_type = EXCLUDED.org_type,
-		main_okved_code = EXCLUDED.main_okved_code,
-		main_okved_name = EXCLUDED.main_okved_name,
-		city = EXCLUDED.city,
-		region = EXCLUDED.region,
-		updated_at = now();
-	`
-	_, err = tx.Exec(ctx, companyQuery,
-		c.SyntheticU, c.Name, c.GroupID, c.OrgType, c.OkfsName,
-		c.CompanyAgeGradation, c.EcoMarkLabel, c.MainOkvedCode,
-		c.MainOkvedName, c.RevenueCompany, c.ClType,
-		c.HasRKO, c.HasGuarantee, c.HasLoan, c.HasLeasing,
-		c.HasDeposit, c.HasSalaryProject, c.HasFactoring,
-		c.FtsFlag, c.FtsCountryName, c.NegativeMark,
-		c.WorkersFNS, c.WorkersSpark, c.City, c.Region,
-	)
-	if err != nil {
-		return fmt.Errorf("insert company: %w", err)
-	}
-
-	membershipQuery := `
-	INSERT INTO company_memberships (user_id, company_id, created_at)
-	VALUES ($1, $2, now())
-	ON CONFLICT (user_id, company_id) DO NOTHING;
-	`
-	_, err = tx.Exec(ctx, membershipQuery, userID, c.SyntheticU)
-	if err != nil {
-		return fmt.Errorf("insert membership: %w", err)
-	}
-
-	return tx.Commit(ctx)
-}
-
-func (r *PostgresRepository) ListUserCompanies(ctx context.Context, userID uuid.UUID) ([]UserCompanyRecord, error) {
-	query := `
-	SELECT c.synthetic_u, COALESCE(c.name, ''), COALESCE(c.org_type, ''), COALESCE(c.city, ''), COALESCE(c.main_okved_name, '')
-	FROM companies c
-	JOIN company_memberships m ON c.synthetic_u = m.company_id
-	WHERE m.user_id = $1
-	ORDER BY c.created_at ASC;
-	`
-	rows, err := r.pool.Query(ctx, query, userID)
-	if err != nil {
-		return nil, fmt.Errorf("query user companies: %w", err)
-	}
-	defer rows.Close()
-
-	var res []UserCompanyRecord
-	for rows.Next() {
-		var rec UserCompanyRecord
-		if err := rows.Scan(&rec.ID, &rec.Name, &rec.OrgType, &rec.City, &rec.OkvedName); err != nil {
-			return nil, fmt.Errorf("scan user company: %w", err)
-		}
-		res = append(res, rec)
-	}
-	if res == nil {
-		res = []UserCompanyRecord{}
-	}
-	return res, nil
 }

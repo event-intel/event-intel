@@ -21,55 +21,14 @@ func NewHandler(service *Service, access AccessChecker) *Handler {
 
 func (h *Handler) Routes() chi.Router {
 	r := chi.NewRouter()
-	r.Get("/", h.listUserCompanies)
-	r.Post("/", h.createCompany)
 	r.Get("/{id}", h.getCompanyProfile)
 	r.Get("/{id}/related", h.getRelatedCompanies)
 	return r
 }
 
 func (h *Handler) RegisterRoutes(r chi.Router) {
-	r.Get("/api/v1/companies", h.listUserCompanies)
-	r.Post("/api/v1/companies", h.createCompany)
 	r.Get("/api/v1/companies/{id}", h.getCompanyProfile)
 	r.Get("/api/v1/companies/{id}/related", h.getRelatedCompanies)
-}
-
-func (h *Handler) listUserCompanies(w http.ResponseWriter, r *http.Request) {
-	userID, ok := auth.UserIDFromContext(r.Context())
-	if !ok {
-		httpapi.WriteError(w, http.StatusUnauthorized, "unauthorized", "Bearer token required")
-		return
-	}
-	companies, err := h.service.ListUserCompanies(r.Context(), userID)
-	if err != nil {
-		httpapi.WriteError(w, http.StatusInternalServerError, "internal_error", "Failed to list companies")
-		return
-	}
-	httpapi.WriteJSON(w, http.StatusOK, companies)
-}
-
-func (h *Handler) createCompany(w http.ResponseWriter, r *http.Request) {
-	userID, ok := auth.UserIDFromContext(r.Context())
-	if !ok {
-		httpapi.WriteError(w, http.StatusUnauthorized, "unauthorized", "Bearer token required")
-		return
-	}
-	var req CreateCompanyRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		httpapi.WriteError(w, http.StatusBadRequest, "invalid_input", "Invalid JSON payload")
-		return
-	}
-	if req.Name == "" {
-		httpapi.WriteError(w, http.StatusBadRequest, "invalid_input", "Company name is required")
-		return
-	}
-	comp, err := h.service.CreateCompany(r.Context(), userID, req)
-	if err != nil {
-		httpapi.WriteError(w, http.StatusInternalServerError, "internal_error", err.Error())
-		return
-	}
-	httpapi.WriteJSON(w, http.StatusCreated, comp)
 }
 
 func (h *Handler) getCompanyProfile(w http.ResponseWriter, r *http.Request) {

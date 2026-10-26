@@ -62,12 +62,3 @@
 /* Badge: Официальная статистика Альфа-Банка */
 .alfa-badge{display:inline-flex;align-items:center;gap:6px;background:#fff5f4;color:#cf2c21;border:1px solid #ffd5ce;border-radius:6px;padding:3px 8px;font-size:11px;font-weight:600;letter-spacing:-.1px}
 .alfa-mini-logo{display:inline-grid;place-items:center;background:#ef3124;color:#ffffff;border-radius:3px;width:13px;height:13px;font-size:9px;font-weight:700;line-height:1}
-
-/* Feed Generation & Loading */
-.alfa-spinner{width:36px;height:36px;border:3px solid #eee;border-top-color:#ef3124;border-radius:50%;margin:0 auto;animation:spin .9s linear infinite}
-.alfa-spin-inline{display:inline-block;animation:spin .9s linear infinite}
-@keyframes spin{0%{transform:rotate(0deg)}100%{transform:rotate(360deg)}}
-.empty-feed-card{animation:fadeIn .3s ease-in-out}
-.generating-feed-card{animation:fadeIn .3s ease-in-out}
-@keyframes fadeIn{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:translateY(0)}}
-.company-welcome-banner{background:#f2faf5;color:#1e7e45;border:1px solid #b7ebc7;border-radius:12px;padding:14px 18px;margin-bottom:18px;font-size:14px;line-height:1.45}

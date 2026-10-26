@@ -223,79 +223,20 @@ function chatButton(){return `<button class="btn" id="chatsButton">${icon('chat'
 if(page==='original'||page==='home'){$('#app').innerHTML=`<div class="actions"><button class="btn" data-demo="Скачать выписку">${icon('file')}Скачать выписку</button><button class="btn" data-demo="Импорт платежей">${icon('file')}Импорт платежей</button><button class="btn" data-demo="Создать платёж">${icon('plus')}Создать платёж</button><button class="btn gray" data-demo="Ещё">Ещё</button></div><section class="balance"><div class="balance-grid"><div class="balance-card"><h1 class="total">2 524 550 000,00 RUB</h1><div class="muted">↳ 10 800 570 344,95 RUB с овердрафтом</div><div class="currency">4 000,00 CNY &nbsp; · &nbsp; 40 000,00 KZT &nbsp; · &nbsp; <span class="square" style="padding:3px 6px">+5</span></div><div class="credit"><span style="color:#00c965">⊕</span> Переводите себе бесплатно &nbsp;<strong>5 000 000 ₽</strong> &nbsp;<b class="approved">ОДОБРЕНО</b></div><div class="accounts"><span class="square">▣</span><div>Счета<small>8 в рублях, 2 в валюте</small></div><div class="second"><span class="square">＋</span><div>Заказать<br>бизнес-карту</div></div></div></div><div class="balance-card work"><h4>Дела в работе</h4>${['Подписать и отправить','В работе у банка','Отклонённые','Черновики','Оплатить','Доработать','Принять предложение'].map((t,i)=>`<div class="workline"><span>${t}</span><b class="count ${i>2?'gray':''}">${[1,7,4,1,1,0,3][i]}</b></div>`).join('')}</div><div class="promo"><img src="assets/card-promo.jpg" alt="Умная карта для всех. Кешбэк, бонусы и удобные платежи"></div></div><div class="balance-foot"><span>Реквизиты</span><span>Тариф</span></div></section><div class="tabs"><span class="selected">Сводка</span><span>Счета на главной</span><span>Мультибанк</span><span>Металлы</span><span class="eye">◉ &nbsp; ⚙</span></div><section class="summary"><div class="panel"><h4>Активные заявки &nbsp; <small>9</small><span style="float:right">›</span></h4><div class="application">Лизинг<span class="amount">75 000 ₽ <span class="status">НА ПОДПИСЬ</span></span><small>09.04.2026 <span style="float:right">2 из 5 ◌</span></small></div><div class="application">Факторинг<span class="amount">120 000 ₽</span><small>08.04.2026</small></div></div><div class="panel"><h4>Индикатор риска <span style="float:right">›</span></h4><div class="risk"><span style="color:#00bb65">♧</span><strong>Низкий риск</strong><small>Действия компании</small></div></div><div class="adtiles"><div class="tile">Как получить деньги<br>на бизнес<b>↗</b></div><div class="tile"><b>АЛЬФА–<br>САММИТ</b></div></div></section>${footer}<button class="floathelp" aria-label="Открыть новостную ленту" onclick="location.href='news.html?companyId='+encodeURIComponent(CompanyContext.current.id)">☏</button>`}
 if(page==='news'){
  const chips=[['Все новости',null],['Развитие бизнеса',/развит|бизнес|масштаб|расшир/i],['Налоги',/налог/i],['Финансы',/финанс|ставк|кредит|облигац|валют|денежн|факторинг/i],['Госзакупки',/закуп|тендер|гос/i]];
- const isNewCompany=new URLSearchParams(location.search).get('companyAdded')==='1';
- const welcomeBanner=isNewCompany?`<div class="company-welcome-banner" id="companyAddedBanner"><div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px"><div><strong>Компания «${esc(CompanyContext.current?.name || '')}» успешно подключена!</strong><div style="font-size:13px;opacity:.9;margin-top:2px">Сформируйте для неё персональную ленту инсайтов от AI-агента на основе официальной статистики Альфа-Банка.</div></div><button class="btn red" id="bannerGenerateBtn" type="button" style="color:#fff;white-space:nowrap;padding:8px 16px;font-size:13px">✦ Сгенерировать ленту</button></div></div>`:'';
-  $('#app').innerHTML=`<div class="pagehead"><div><div class="eyebrow">Бизнес в фокусе</div><h1>Новостная лента</h1><p>Персональные инсайты для вашей компании. Без лишнего.</p></div><div class="headbuttons"><a href="home.html" class="btn">${icon('home')}На главную</a><button class="btn" id="generateFeedBtn" type="button" title="Сгенерировать персональную ленту инсайтов"><span style="color:#ef3124;font-size:15px">✦</span><span>Сгенерировать инсайты</span></button>${chatButton()}</div></div>${welcomeBanner}<section class="newshero"><div><div class="eyebrow">Идеи, которые двигают вперёд</div><h2>Ваш бизнес.<br>На шаг впереди.</h2><p>Инсайты от AI-агента Event-Intel: что произошло,<br>почему это важно для вас и что делать дальше.</p><p class="heroprofile" id="companyProfileLine"></p></div><div class="orb">✦</div></section><div class="filterbar">${chips.map(([t],i)=>`<button class="chip ${!i?'selected':''}" data-filter="${t}">${t}</button>`).join('')}<input class="search" type="search" placeholder="Поиск по инсайтам (запрос к AI-агенту)" aria-label="Поиск по инсайтам"></div><section class="newsgrid" id="newsgrid" aria-live="polite"></section><div class="morewrap" id="morewrap"></div>${footer}`;
- let filter='Все новости', query='', items=[], nextCursor=null, loading=false, loadVersion=0, generating=false;
+  $('#app').innerHTML=`<div class="pagehead"><div><div class="eyebrow">Бизнес в фокусе</div><h1>Новостная лента</h1><p>Персональные инсайты для вашей компании. Без лишнего.</p></div><div class="headbuttons"><a href="home.html" class="btn">${icon('home')}На главную</a>${chatButton()}</div></div><section class="newshero"><div><div class="eyebrow">Идеи, которые двигают вперёд</div><h2>Ваш бизнес.<br>На шаг впереди.</h2><p>Инсайты от AI-агента Event-Intel: что произошло,<br>почему это важно для вас и что делать дальше.</p><p class="heroprofile" id="companyProfileLine"></p></div><div class="orb">✦</div></section><div class="filterbar">${chips.map(([t],i)=>`<button class="chip ${!i?'selected':''}" data-filter="${t}">${t}</button>`).join('')}<input class="search" type="search" placeholder="Поиск по инсайтам (запрос к AI-агенту)" aria-label="Поиск по инсайтам"></div><section class="newsgrid" id="newsgrid" aria-live="polite"></section><div class="morewrap" id="morewrap"></div>${footer}`;
+ let filter='Все новости', query='', items=[], nextCursor=null, loading=false, loadVersion=0;
  const grid=$('#newsgrid'), morewrap=$('#morewrap');
  function visible(){const rx=chips.find(([t])=>t===filter)?.[1];return rx?items.filter(n=>rx.test(n.title+' '+(n.summary||''))):items}
  function render(){
   const list=visible();
-  if(list.length){
-   grid.innerHTML=list.map(n=>{
-    const isOfficial=n.is_official_alfa||(n.sources_grounding&&JSON.stringify(n.sources_grounding).toLowerCase().includes('альфа'));
-    const badge=isOfficial?`<span class="alfa-badge" title="Сформировано на основе официальной статистики и аналитики Альфа-Банка"><span class="alfa-mini-logo">А</span> Статистика Альфа-Банка</span>`:'';
-    return `<article class="article"><div class="article-meta"><span class="tag">Инсайт</span>${badge}</div><h2>${esc(n.title)}</h2><p>${esc(n.summary||'')}</p><button class="ask" data-ask="${esc(n.id)}">✦ &nbsp; Подробнее &nbsp; ↗</button></article>`;
-   }).join('');
-  }else if(items.length){
-   grid.innerHTML=`<p class="empty" style="grid-column:1/-1">По этой рубрике пока нет инсайтов. Выберите «Все новости» или измените запрос.</p>`;
-  }else{
-   grid.innerHTML=`
-    <div class="empty-feed-card" style="grid-column:1/-1;background:var(--surface,#fff);border-radius:16px;padding:36px 20px;text-align:center;box-shadow:0 2px 14px rgba(0,0,0,.05);border:1px solid rgba(0,0,0,.06)">
-      <div style="font-size:32px;margin-bottom:10px;color:#ef3124">✦</div>
-      <h3 style="font-size:20px;font-weight:700;margin-bottom:8px">Сформируйте персональную ленту инсайтов</h3>
-      <p style="color:#666;max-width:540px;margin:0 auto 20px auto;line-height:1.5;font-size:14px">
-        Для компании «${esc(CompanyContext.current?.name || '')}» ещё не сформирована персональная лента. Запустите генерацию, чтобы AI-агент подобрал релевантные события, риски и официальную аналитику Альфа-Банка.
-      </p>
-      <button class="btn red" id="ctaGenerateFeed" type="button" style="color:#fff;padding:12px 26px;border-radius:10px;font-weight:600;font-size:14px">
-        ✦ Сгенерировать персональную ленту
-      </button>
-    </div>
-   `;
-   const cta=$('#ctaGenerateFeed');if(cta)cta.onclick=triggerGeneration;
-  }
+  grid.innerHTML=list.length?list.map(n=>{
+   const isOfficial=n.is_official_alfa||(n.sources_grounding&&JSON.stringify(n.sources_grounding).toLowerCase().includes('альфа'));
+   const badge=isOfficial?`<span class="alfa-badge" title="Сформировано на основе официальной статистики и аналитики Альфа-Банка"><span class="alfa-mini-logo">А</span> Статистика Альфа-Банка</span>`:'';
+   return `<article class="article"><div class="article-meta"><span class="tag">Инсайт</span>${badge}</div><h2>${esc(n.title)}</h2><p>${esc(n.summary||'')}</p><button class="ask" data-ask="${esc(n.id)}">✦ &nbsp; Подробнее &nbsp; ↗</button></article>`;
+  }).join(''):`<p class="empty" style="grid-column:1/-1">${items.length?'По этой рубрике пока нет инсайтов. Выберите «Все новости» или измените запрос.':'Инсайтов пока нет. AI-агент генерирует их из потока новостей — обновите страницу чуть позже.'}</p>`;
   morewrap.innerHTML=nextCursor?'<button class="btn gray" id="loadMore">Показать ещё</button>':'';
   const lm=$('#loadMore');if(lm)lm.onclick=()=>load(false);
  }
- async function triggerGeneration(){
-  if(generating)return;
-  const companyId=CompanyContext.current?.id;
-  if(!companyId)return;
-  generating=true;
-  const topBtn=$('#generateFeedBtn');
-  if(topBtn){topBtn.disabled=true;topBtn.innerHTML='<span class="alfa-spin-inline">◌</span><span>Генерируем инсайты…</span>';}
-  const banner=$('#companyAddedBanner');if(banner)banner.remove();
-  grid.innerHTML=`
-    <div class="generating-feed-card" style="grid-column:1/-1;background:var(--surface,#fff);border-radius:16px;padding:48px 20px;text-align:center;box-shadow:0 2px 14px rgba(0,0,0,.05);border:1px solid rgba(0,0,0,.06)">
-      <div class="alfa-spinner"></div>
-      <h3 style="font-size:19px;font-weight:700;margin:16px 0 8px 0">AI-агент формирует персональную ленту инсайтов…</h3>
-      <p style="color:#666;max-width:520px;margin:0 auto 12px auto;line-height:1.5;font-size:14px">
-        Анализируем отраслевой профиль «${esc(CompanyContext.current?.name || '')}», сопоставляем с макростатистикой и официальной аналитикой Альфа-Банка.
-      </p>
-      <small style="color:#999">Обычно это занимает от 15 до 40 секунд</small>
-    </div>
-  `;
-  morewrap.innerHTML='';
-  try{
-   const res=await Backend.generateFeed(companyId);
-   items=res.items||[];
-   nextCursor=res.next_cursor||null;
-   render();
-  }catch(err){
-   grid.innerHTML=`
-     <div style="grid-column:1/-1;background:var(--surface,#fff);border-radius:16px;padding:32px 20px;text-align:center;border:1px solid #ffd5ce">
-       <p style="color:#cf2c21;font-weight:600;margin-bottom:12px">Не удалось сгенерировать ленту: ${esc(err.message||'Ошибка сервиса')}</p>
-       <button class="btn red" id="retryGenerateBtn" type="button" style="color:#fff">Попробовать снова</button>
-     </div>
-   `;
-   const rb=$('#retryGenerateBtn');if(rb)rb.onclick=triggerGeneration;
-  }finally{
-   generating=false;
-   if(topBtn){topBtn.disabled=false;topBtn.innerHTML='<span style="color:#ef3124;font-size:15px">✦</span><span>Сгенерировать инсайты</span>';}
-  }
- }
- const gf=$('#generateFeedBtn');if(gf)gf.onclick=triggerGeneration;
- const bg=$('#bannerGenerateBtn');if(bg)bg.onclick=triggerGeneration;
   async function load(reset=true){
    if(loading&&!reset)return;
    const version=reset?++loadVersion:loadVersion;loading=true;
