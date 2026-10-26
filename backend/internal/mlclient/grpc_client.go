@@ -10,7 +10,7 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 )
 
-const DefaultRPCTimeout = 45 * time.Second
+const DefaultRPCTimeout = 5 * time.Minute
 
 type Client struct {
 	connection *grpc.ClientConn
@@ -55,34 +55,24 @@ func (c *Client) PersonalizedFeed(ctx context.Context, companyID, query string, 
 	return response, nil
 }
 
-func (c *Client) SendChatMessage(ctx context.Context, companyID, insightID, documentID, conversationID, message string) (*agentpb.ChatQueryResponse, error) {
+func (c *Client) SendChatMessage(
+	ctx context.Context,
+	companyID, insightID, documentID, message string,
+	insight *agentpb.BusinessInsight,
+	history []*agentpb.ChatMessage,
+) (*agentpb.ChatQueryResponse, error) {
 	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
 	response, err := c.service.SendChatMessage(ctx, &agentpb.ChatQueryRequest{
-		CompanyId:      companyID,
-		InsightId:      insightID,
-		Message:        message,
-		ConversationId: conversationID,
-		DocumentId:     documentID,
+		CompanyId:  companyID,
+		InsightId:  insightID,
+		Message:    message,
+		DocumentId: documentID,
+		Insight:    insight,
+		History:    history,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("send ML chat message: %w", err)
-	}
-	return response, nil
-}
-
-func (c *Client) GetChatHistory(ctx context.Context, companyID, insightID, conversationID string, limit, offset int32) (*agentpb.ChatHistoryResponse, error) {
-	ctx, cancel := context.WithTimeout(ctx, c.timeout)
-	defer cancel()
-	response, err := c.service.GetChatHistory(ctx, &agentpb.ChatHistoryRequest{
-		CompanyId:      companyID,
-		InsightId:      insightID,
-		ConversationId: conversationID,
-		Limit:          limit,
-		Offset:         offset,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("get ML chat history: %w", err)
 	}
 	return response, nil
 }

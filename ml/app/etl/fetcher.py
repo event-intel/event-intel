@@ -8,6 +8,7 @@ import os
 import logging
 import urllib.request
 import xml.etree.ElementTree as ET
+from email.utils import parsedate_to_datetime
 from datetime import datetime, timezone
 from typing import List, Dict, Any, Optional
 
@@ -16,11 +17,30 @@ from .cleaner import clean_text, extract_file_content, compute_content_hash
 logger = logging.getLogger("etl.fetcher")
 
 
+def _normalize_rss_published_at(value: str) -> str:
+    """Return a timezone-aware ISO timestamp, falling back to ingestion time."""
+    if not value or not value.strip():
+        return datetime.now(timezone.utc).isoformat()
+
+    try:
+        try:
+            published_at = parsedate_to_datetime(value)
+        except (TypeError, ValueError):
+            published_at = datetime.fromisoformat(value.replace("Z", "+00:00"))
+
+        if published_at.tzinfo is None:
+            published_at = published_at.replace(tzinfo=timezone.utc)
+        return published_at.astimezone(timezone.utc).isoformat()
+    except (TypeError, ValueError, OverflowError):
+        logger.warning("Invalid RSS publication date %r; using ingestion time", value)
+        return datetime.now(timezone.utc).isoformat()
+
+
 class DocumentFetcher:
     """Универсальный сборщик документов любого формата (.html, .pdf, .txt, RSS)."""
 
     DEFAULT_FEEDS = [
-        {"name": "ЦБ РФ Пресс-релизы", "url": "https://www.cbr.ru/rss/eventrss/", "category": "Макроэкономика"},
+        {"name": "ЦБ РФ Пресс-релизы", "url": "https://www.cbr.ru/rss/RssPress", "category": "Макроэкономика"},
         {"name": "Интерфакс Экономика", "url": "https://www.interfax.ru/rss.asp", "category": "Бизнес"},
         {"name": "РБК Экономика", "url": "https://rssexport.rbc.ru/rbcnews/news/30/full.rss", "category": "Экономика"}
     ]
@@ -131,7 +151,7 @@ class DocumentFetcher:
                     "source_url": link or feed_url,
                     "content_hash": c_hash,
                     "category": category,
-                    "published_at": pub_date or datetime.now(timezone.utc).isoformat()
+                    "published_at": _normalize_rss_published_at(pub_date)
                 })
         except Exception as e:
             logger.warning(f"Ошибка при загрузке RSS ленты {source_name} ({feed_url}): {e}")

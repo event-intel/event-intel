@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/event-intel/event-intel/backend/internal/config"
@@ -17,19 +18,15 @@ import (
 )
 
 const (
-	companyLimit = 2000
-	linkLimit    = 2000
-	paymentLimit = 3000
+	companyLimit = 5000
+	linkLimit    = 50000
+	paymentLimit = 10000
 )
 
 func main() {
 	dataDir := flag.String("data-dir", "", "directory containing the three source CSV files")
 	flag.Parse()
 
-	dir, err := resolveDataDir(*dataDir)
-	if err != nil {
-		log.Fatal(err)
-	}
 	cfg, err := config.Load()
 	if err != nil {
 		log.Fatal(err)
@@ -43,6 +40,19 @@ func main() {
 	defer pool.Close()
 	if err := pool.Ping(ctx); err != nil {
 		log.Fatal("ping database: ", err)
+	}
+
+	dir := resolveDataDir(*dataDir)
+	if dir == "" {
+		// Fresh clones often lack the private CSV fixtures (data/ is gitignored).
+		// Falling back to the demo companies keeps `docker compose up -d` working:
+		// the seeder exits 0 and does not block backend/auth-stub startup.
+		log.Println("CSV fixtures not found; seeding demo companies instead (U_67..U_93)")
+		if err := seedDemoCompanies(ctx, pool); err != nil {
+			log.Fatal("seed demo companies: ", err)
+		}
+		log.Println("demo seed complete; place df_Uid_data_hack.csv, df_Fid_Uid_link_hack.csv, df_Uid_payment_hack.csv into ./data and rerun for the full dataset")
+		return
 	}
 
 	companyIDs, err := seedCompanies(ctx, pool, filepath.Join(dir, "df_Uid_data_hack.csv"))
@@ -60,16 +70,56 @@ func main() {
 	log.Printf("seeded %d companies, %d person links, %d transactions", len(companyIDs), links, payments)
 }
 
-func resolveDataDir(requested string) (string, error) {
+// resolveDataDir returns the directory that contains the company CSV, or "" when
+// the fixtures are absent (previously this was a fatal error).
+func resolveDataDir(requested string) string {
 	if requested != "" {
-		return requested, nil
+		if _, err := os.Stat(filepath.Join(requested, "df_Uid_data_hack.csv")); err == nil {
+			return requested
+		}
+		return ""
 	}
-	for _, candidate := range []string{"data", "../data", "../../data"} {
+	for _, candidate := range []string{"data", "../data", "../../data", "/data"} {
 		if _, err := os.Stat(filepath.Join(candidate, "df_Uid_data_hack.csv")); err == nil {
-			return candidate, nil
+			return candidate
 		}
 	}
-	return "", fmt.Errorf("could not find CSV files; pass -data-dir")
+	return ""
+}
+
+// seedDemoCompanies inserts the same synthetic companies that auth-stub provisions
+// for demo users, so the rest of the stack (feed, chat, ML) has valid company IDs.
+func seedDemoCompanies(ctx context.Context, pool *pgxpool.Pool) error {
+	type demoCompany struct {
+		syntheticU string
+		name       string
+	}
+	demo := []demoCompany{
+		{"U_67", "ИП Компания 1"},
+		{"U_76", "ООО Компания 2"},
+		{"U_80", "АО Компания 3"},
+		{"U_81", "ИП Компания 4"},
+		{"U_84", "ООО Компания 5"},
+		{"U_87", "АО Компания 6"},
+		{"U_91", "ИП Компания 7"},
+		{"U_92", "ООО Компания 8"},
+		{"U_93", "АО Компания 9"},
+	}
+	for _, c := range demo {
+		// main_okved_name doubles as the display name for demo companies
+		// (auth-stub serves the same names; no dedicated name column exists).
+		orgType, _, _ := strings.Cut(c.name, " ")
+		_, err := pool.Exec(ctx, `
+                        INSERT INTO companies (synthetic_u, org_type, main_okved_name, cl_type)
+                        VALUES ($1, $2, $3, 'alpha')
+                        ON CONFLICT (synthetic_u) DO NOTHING`, c.syntheticU, orgType, c.name,
+		)
+		if err != nil {
+			return fmt.Errorf("upsert demo company %s: %w", c.syntheticU, err)
+		}
+	}
+	log.Printf("seeded %d demo companies", len(demo))
+	return nil
 }
 
 func openCSV(path string) (*os.File, *csv.Reader, error) {
@@ -112,28 +162,28 @@ func seedCompanies(ctx context.Context, pool *pgxpool.Pool, path string) (map[st
 
 		revenue, _ := parseFloatAt(record, 20)
 		query := `
-			INSERT INTO companies (
-				synthetic_u, group_id, org_type, okfs_name, company_age_gradation,
-				eco_mark_label, main_okved_code, main_okved_name, revenue_company, cl_type,
-				has_rko, has_guarantee, has_loan, has_leasing, has_deposit,
-				has_salary_project, has_factoring, fts_flag, fts_country_name,
-				negative_mark, workers_fns, workers_spark, city, region
-			) VALUES (
-				$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,
-				$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24
-			)
-			ON CONFLICT (synthetic_u) DO UPDATE SET
-				group_id=EXCLUDED.group_id, org_type=EXCLUDED.org_type, okfs_name=EXCLUDED.okfs_name,
-				company_age_gradation=EXCLUDED.company_age_gradation, eco_mark_label=EXCLUDED.eco_mark_label,
-				main_okved_code=EXCLUDED.main_okved_code, main_okved_name=EXCLUDED.main_okved_name,
-				revenue_company=EXCLUDED.revenue_company, cl_type=EXCLUDED.cl_type,
-				has_rko=EXCLUDED.has_rko, has_guarantee=EXCLUDED.has_guarantee,
-				has_loan=EXCLUDED.has_loan, has_leasing=EXCLUDED.has_leasing,
-				has_deposit=EXCLUDED.has_deposit, has_salary_project=EXCLUDED.has_salary_project,
-				has_factoring=EXCLUDED.has_factoring, fts_flag=EXCLUDED.fts_flag,
-				fts_country_name=EXCLUDED.fts_country_name, negative_mark=EXCLUDED.negative_mark,
-				workers_fns=EXCLUDED.workers_fns, workers_spark=EXCLUDED.workers_spark,
-				city=EXCLUDED.city, region=EXCLUDED.region, updated_at=now()`
+                        INSERT INTO companies (
+                                synthetic_u, group_id, org_type, okfs_name, company_age_gradation,
+                                eco_mark_label, main_okved_code, main_okved_name, revenue_company, cl_type,
+                                has_rko, has_guarantee, has_loan, has_leasing, has_deposit,
+                                has_salary_project, has_factoring, fts_flag, fts_country_name,
+                                negative_mark, workers_fns, workers_spark, city, region
+                        ) VALUES (
+                                $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,
+                                $14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24
+                        )
+                        ON CONFLICT (synthetic_u) DO UPDATE SET
+                                group_id=EXCLUDED.group_id, org_type=EXCLUDED.org_type, okfs_name=EXCLUDED.okfs_name,
+                                company_age_gradation=EXCLUDED.company_age_gradation, eco_mark_label=EXCLUDED.eco_mark_label,
+                                main_okved_code=EXCLUDED.main_okved_code, main_okved_name=EXCLUDED.main_okved_name,
+                                revenue_company=EXCLUDED.revenue_company, cl_type=EXCLUDED.cl_type,
+                                has_rko=EXCLUDED.has_rko, has_guarantee=EXCLUDED.has_guarantee,
+                                has_loan=EXCLUDED.has_loan, has_leasing=EXCLUDED.has_leasing,
+                                has_deposit=EXCLUDED.has_deposit, has_salary_project=EXCLUDED.has_salary_project,
+                                has_factoring=EXCLUDED.has_factoring, fts_flag=EXCLUDED.fts_flag,
+                                fts_country_name=EXCLUDED.fts_country_name, negative_mark=EXCLUDED.negative_mark,
+                                workers_fns=EXCLUDED.workers_fns, workers_spark=EXCLUDED.workers_spark,
+                                city=EXCLUDED.city, region=EXCLUDED.region, updated_at=now()`
 		if _, err := pool.Exec(ctx, query,
 			record[0], valueAt(record, 21), record[1], record[2], record[3], record[4],
 			record[5], record[6], revenue, valueAt(record, 10),
@@ -156,7 +206,7 @@ func seedPersonLinks(ctx context.Context, pool *pgxpool.Pool, path string, compa
 	defer file.Close()
 
 	count := 0
-	for read := 0; read < linkLimit; {
+	for line := 0; line < linkLimit; line++ {
 		record, err := reader.Read()
 		if err == io.EOF {
 			break
@@ -164,7 +214,6 @@ func seedPersonLinks(ctx context.Context, pool *pgxpool.Pool, path string, compa
 		if err != nil {
 			return count, fmt.Errorf("read person-link row: %w", err)
 		}
-		read++
 		if len(record) < 4 {
 			continue
 		}
@@ -172,8 +221,8 @@ func seedPersonLinks(ctx context.Context, pool *pgxpool.Pool, path string, compa
 			continue
 		}
 		if _, err := pool.Exec(ctx, `
-			INSERT INTO company_person_links (synthetic_f, synthetic_u, city_name, rc_name)
-			VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING`, record[0], record[3], record[1], record[2]); err != nil {
+                        INSERT INTO company_person_links (synthetic_f, synthetic_u, city_name, rc_name)
+                        VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING`, record[0], record[3], record[1], record[2]); err != nil {
 			return count, fmt.Errorf("insert person link: %w", err)
 		}
 		count++
@@ -189,7 +238,7 @@ func seedTransactions(ctx context.Context, pool *pgxpool.Pool, path string, comp
 	defer file.Close()
 
 	count := 0
-	for read := 0; read < paymentLimit; {
+	for line := 0; line < 200000 && count < paymentLimit; line++ {
 		record, err := reader.Read()
 		if err == io.EOF {
 			break
@@ -197,7 +246,6 @@ func seedTransactions(ctx context.Context, pool *pgxpool.Pool, path string, comp
 		if err != nil {
 			return count, fmt.Errorf("read transaction row: %w", err)
 		}
-		read++
 		if len(record) < 4 {
 			continue
 		}
@@ -211,8 +259,8 @@ func seedTransactions(ctx context.Context, pool *pgxpool.Pool, path string, comp
 		amount, _ := strconv.ParseFloat(record[2], 64)
 		transactions, _ := strconv.Atoi(record[3])
 		if _, err := pool.Exec(ctx, `
-			INSERT INTO b2b_transactions (payer_id, beneficiary_id, pay_amt, pay_cnt)
-			VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING`, payer, beneficiary, amount, transactions); err != nil {
+                        INSERT INTO b2b_transactions (payer_id, beneficiary_id, pay_amt, pay_cnt)
+                        VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING`, payer, beneficiary, amount, transactions); err != nil {
 			return count, fmt.Errorf("insert transaction %s -> %s: %w", payer, beneficiary, err)
 		}
 		count++

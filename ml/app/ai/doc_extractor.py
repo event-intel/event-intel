@@ -24,74 +24,63 @@ ALLOWED_MODELS = [
     "Kimi-K2.6"
 ]
 
-DEFAULT_MODEL = os.environ.get("LLM_MODEL", "Qwen3.6-35B-A3B")
-EMBEDDING_MODEL = os.environ.get("EMBEDDING_MODEL", "text-embedding-3-small")
+DEFAULT_MODEL = os.environ.get("ETL_LLM_MODEL") or os.environ.get("LLM_MODEL") or "google/gemma-4-26b-a4b-it"
+EMBEDDING_MODEL = os.environ.get("EMBEDDING_MODEL", "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2")
 
 embedder = Embedder(model_name=EMBEDDING_MODEL)
 
 
 def load_prompt(filename: str = "prompt_analyze_doc.txt") -> str:
-    """Загружает текст системного промпта из каталога prompts."""
-    prompt_path = os.path.join(os.path.dirname(__file__), "prompts", filename)
-    if not os.path.exists(prompt_path):
-        prompt_path = os.path.join(os.path.dirname(__file__), filename)
-    with open(prompt_path, "r", encoding="utf-8") as f:
-        return f.read()
+	"""Загружает текст системного промпта из каталога prompts."""
+	prompt_path = os.path.join(os.path.dirname(__file__), "prompts", filename)
+	if not os.path.exists(prompt_path):
+		prompt_path = os.path.join(os.path.dirname(__file__), filename)
+	with open(prompt_path, "r", encoding="utf-8") as f:
+		return f.read()
 
 
 def extract_unified_document(
-    title: str,
-    raw_text: str,
-    source_type: str = "news",
-    source_name: str = "",
-    file_type: str = "txt",
-    source_url: str = "",
-    model_name: str = DEFAULT_MODEL
+	title: str,
+	raw_text: str,
+	source_type: str = "news",
+	source_name: str = "",
+	file_type: str = "txt",
+	source_url: str = "",
+	model_name: str = DEFAULT_MODEL
 ) -> Tuple[Dict[str, Any], int]:
-    """
-    Отправляет входящий сырой текст (.txt, .pdf, .html) в LLM для структурирования
-    по единой унифицированной схеме таблицы 'documents'.
-    Возвращает (unified_dict, tokens_consumed).
-    При недоступности модели или ошибке API выбрасывает исключение RuntimeError.
-    """
-    api_key = os.environ.get("LLM_API_KEY") or os.environ.get("OPENAI_API_KEY")
-    base_url = os.environ.get("LLM_BASE_URL")
+	"""
+	Отправляет входящий сырой текст (.txt, .pdf, .html) в LLM для структурирования
+	по единой унифицированной схеме таблицы 'documents'.
+	Возвращает (unified_dict, tokens_consumed).
+	При недоступности модели или ошибке API выбрасывает исключение RuntimeError.
+	"""
+	try:
+		from .gateway import create_chat_completion
+		system_instruction = load_prompt("prompt_analyze_doc.txt")
+		user_content = (
+			f"Тип файла: {file_type}\n"
+			f"Исходный заголовок: {title}\n"
+			f"Источник: {source_name or source_type}\n\n"
+			f"Текст документа:\n{raw_text[:4500]}"
+		)
 
-    if not api_key:
-        raise RuntimeError(
-            f"LLM model '{model_name}' is unavailable: "
-            "LLM_API_KEY or OPENAI_API_KEY environment variable is not configured."
-        )
+		content = create_chat_completion(
+			messages=[
+				{"role": "system", "content": system_instruction},
+				{"role": "user", "content": user_content}
+			],
+			model=model_name,
+			temperature=0.1,
+			response_format={"type": "json_object"}
+		)
 
-    try:
-        from openai import OpenAI
-        client = OpenAI(api_key=api_key, base_url=base_url)
-        system_instruction = load_prompt("prompt_analyze_doc.txt")
-        user_content = (
-            f"Тип файла: {file_type}\n"
-            f"Исходный заголовок: {title}\n"
-            f"Источник: {source_name or source_type}\n\n"
-            f"Текст документа:\n{raw_text[:4500]}"
-        )
-
-        response = client.chat.completions.create(
-            model=model_name,
-            messages=[
-                {"role": "system", "content": system_instruction},
-                {"role": "user", "content": user_content}
-            ],
-            temperature=0.1,
-            response_format={"type": "json_object"}
-        )
-
-        content = response.choices[0].message.content
-        tokens_used = response.usage.total_tokens if response.usage else 500
-        data = json.loads(content)
-        normalized = _normalize_unified_schema(data, title, raw_text, source_type, source_name, file_type, source_url)
-        return normalized, tokens_used
-    except Exception as e:
-        logger.error(f"Ошибка вызова LLM '{model_name}': {e}")
-        raise RuntimeError(f"LLM model '{model_name}' execution failed: {e}") from e
+		tokens_used = 650
+		data = json.loads(content)
+		normalized = _normalize_unified_schema(data, title, raw_text, source_type, source_name, file_type, source_url)
+		return normalized, tokens_used
+	except Exception as e:
+		logger.error(f"Ошибка вызова LLM '{model_name}': {e}")
+		raise RuntimeError(f"LLM model '{model_name}' execution failed: {e}") from e
 
 
 def _normalize_unified_schema(

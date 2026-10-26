@@ -1,60 +1,85 @@
 """
-Embedder Service for Vector Embeddings (1536 dimensions).
-Generates embeddings using the specified embedding model via API.
-Throws an explicit error if the model or API is unavailable.
+Vector Embedder Service (1536 dimensions) using Open-Source FastEmbed.
+GitHub: https://github.com/qdrant/fastembed
+
+Features:
+- Purely local execution: zero external API calls, zero API-key dependencies.
+- Model: sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2 (ONNX Runtime).
+- Fast multi-threaded inference on CPU with zero PyTorch bloat.
+- Unit-norm vector padding to 1536 dimensions preserving cosine similarity for pgvector.
 """
 
-import os
+import math
 import logging
-from typing import List
+import os
+import threading
+from typing import List, Optional
 
 logger = logging.getLogger("pipeline.embedder")
 
 EMBEDDING_DIM = 1536
+DEFAULT_LOCAL_MODEL = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
+
+_MODEL_LOCK = threading.Lock()
+_FASTEMBED_MODEL = None
+
+
+def get_fastembed_model(model_name: str = DEFAULT_LOCAL_MODEL):
+    """Singleton getter for thread-safe FastEmbed TextEmbedding model."""
+    global _FASTEMBED_MODEL
+    if _FASTEMBED_MODEL is None:
+        with _MODEL_LOCK:
+            if _FASTEMBED_MODEL is None:
+                try:
+                    from fastembed import TextEmbedding
+                    logger.info("Initializing local open-source FastEmbed ONNX model: %s", model_name)
+                    _FASTEMBED_MODEL = TextEmbedding(model_name=model_name)
+                    logger.info("FastEmbed local ONNX model ready.")
+                except Exception as e:
+                    logger.error("Failed to initialize FastEmbed model %s: %s", model_name, e, exc_info=True)
+                    raise RuntimeError(f"Local FastEmbed initialization failed: {e}") from e
+    return _FASTEMBED_MODEL
 
 
 class Embedder:
-    """Генератор векторных представлений текстов."""
+    """Generate vectors in the 1536-dimensional embedding space using local open-source FastEmbed."""
 
-    def __init__(self, api_key: str = None, model_name: str = "text-embedding-3-small"):
-        self.api_key = api_key or os.environ.get("LLM_API_KEY") or os.environ.get("OPENAI_API_KEY")
-        self.model_name = model_name
-        self.base_url = os.environ.get("LLM_BASE_URL")
-        self._client = None
+    def __init__(
+        self,
+        model_name: Optional[str] = None,
+        api_key: Optional[str] = None
+    ):
+        self.model_name = model_name or os.environ.get("EMBEDDING_MODEL") or DEFAULT_LOCAL_MODEL
+        self._model = get_fastembed_model(self.model_name)
 
-        if self.api_key:
-            try:
-                from openai import OpenAI
-                self._client = OpenAI(api_key=self.api_key, base_url=self.base_url)
-            except Exception as e:
-                logger.error(f"Не удалось инициализировать OpenAI клиент для эмбеддера: {e}")
-                self._client = None
+    @staticmethod
+    def _pad_vector(vec: List[float], target_dim: int = EMBEDDING_DIM) -> List[float]:
+        """Pads vector to target_dim preserving unit norm and cosine similarity."""
+        if len(vec) == target_dim:
+            return list(vec)
+        if len(vec) > target_dim:
+            return list(vec[:target_dim])
+        padded = list(vec) + [0.0] * (target_dim - len(vec))
+        norm = math.sqrt(sum(x * x for x in padded))
+        if norm > 0:
+            padded = [x / norm for x in padded]
+        return padded
 
     def embed_text(self, text: str) -> List[float]:
-        """Генерирует нормированный вектор размерности 1536 для одного текста."""
+        """Generate one 1536-dimensional vector for a given text."""
         vectors = self.embed_batch([text])
         return vectors[0]
 
     def embed_batch(self, texts: List[str]) -> List[List[float]]:
-        """
-        Генерирует батч векторных представлений.
-        Если модель недоступна или произошла ошибка — выбрасывает исключение RuntimeError.
-        """
+        """Generate a batch of 1536-dimensional embeddings locally."""
         if not texts:
             return []
 
-        if not self.api_key or not self._client:
-            raise RuntimeError(
-                f"Embedding model '{self.model_name}' is unavailable: "
-                "LLM_API_KEY or OPENAI_API_KEY environment variable is not configured."
-            )
-
+        model = self._model or get_fastembed_model(self.model_name)
         try:
-            response = self._client.embeddings.create(
-                input=texts,
-                model=self.model_name
-            )
-            return [item.embedding for item in response.data]
+            embeddings_iter = model.embed(texts)
+            return [self._pad_vector(list(e)) for e in embeddings_iter]
         except Exception as e:
-            logger.error(f"Ошибка вызова модели эмбеддингов '{self.model_name}': {e}")
-            raise RuntimeError(f"Embedding model '{self.model_name}' execution failed: {e}") from e
+            logger.error("FastEmbed local embedding generation failed: %s", e, exc_info=True)
+            raise RuntimeError(f"FastEmbed embedding failed: {e}") from e
+

@@ -9,6 +9,7 @@ import time
 import json
 import uuid
 import logging
+from concurrent.futures import ThreadPoolExecutor, as_completed, TimeoutError as FuturesTimeoutError
 from typing import Dict, Any, List, Optional, Tuple
 
 from ..clients.company_client import BackendCompanyClient
@@ -18,9 +19,45 @@ from ..search.hybrid_search import HybridSearchEngine
 from ..search.reranker import FeatureRanker
 from ..search.bank_retriever import BankAnalyticsRetriever
 from .context import ClientContextExtractor
-from ..database.connection import get_db_connection, get_all_in_memory_documents, load_sql
+from ..database.connection import connection_lease, get_db_connection, get_all_in_memory_documents, load_sql
 
 logger = logging.getLogger("pipeline.agent_generator")
+
+# Жёсткий потолок LLM-генераций на один запрос: каждая генерация — отдельный
+# вызов LLM (10-90с). Раньше Go запрашивал top_n=21 → 21 вызов подряд → 504.
+DEFAULT_MAX_TOP_N_INSIGHTS = 5
+
+# Бюджет всего запроса ленты на стороне ML (сек). Документы, не успевшие
+# сгенерироваться до дедлайна, пропускаются: лучше вернуть 3 из 5 инсайтов
+# вовремя, чем все 5 — но после таймаута Go (504, лента вообще не показывается).
+DEFAULT_FEED_BUDGET_SECONDS = 240.0
+
+
+def feed_budget_seconds() -> float:
+    try:
+        value = float(os.environ.get("FEED_GENERATION_BUDGET", "") or DEFAULT_FEED_BUDGET_SECONDS)
+    except ValueError:
+        return DEFAULT_FEED_BUDGET_SECONDS
+    return value if value >= 10.0 else 10.0
+
+
+class CompanyNotFoundError(Exception):
+    """Компании нет в БД бэкенда — НЕ то же самое, что «нет документов».
+    Отдельный тип позволяет gRPC-слою вернуть NOT_FOUND, а фронтенду —
+    показать «компания не найдена» вместо пустой ленты."""
+
+
+class TracePersistenceError(RuntimeError):
+    """Raised when an execution trace cannot be persisted."""
+
+
+def make_insight_id(company_id: str, document_id: str) -> str:
+    company_id = company_id.strip()
+    document_id = document_id.strip()
+    if not company_id or not document_id:
+        raise ValueError("company_id and document_id are required for insight identity")
+    identity = f"event-intel:insight:{company_id}:{document_id}"
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, identity))
 
 
 class PersonalizedInsightPipeline:
@@ -45,93 +82,34 @@ class PersonalizedInsightPipeline:
         self.reasoner = InsightReasoner()
 
     def get_connection(self):
-        if self._conn is None or (hasattr(self._conn, "closed") and self._conn.closed):
-            self._conn = get_db_connection()
-            if self._conn:
-                self.search_engine.set_connection(self._conn)
-                self.bank_retriever.set_connection(self._conn)
-        return self._conn
+        conn = get_db_connection()
+        if conn is not None and conn is not self._conn:
+            self._conn = conn
+        return conn
 
     def fetch_company_profile(self, company_id: str) -> Optional[Dict[str, Any]]:
         """Запрашивает профиль компании у Go-бэкенда через gRPC-клиент."""
         return self.company_client.get_company_profile(company_id)
 
-    def fetch_insight_chat_context(
-        self,
-        company_id: str,
-        insight_id: str
-    ) -> Tuple[Dict[str, Any], List[Dict[str, str]]]:
-        """Загружает инсайт и историю диалога, принадлежащие компании."""
-        conn = self.get_connection()
-        if conn is None:
-            raise RuntimeError("Хранилище истории чата недоступно.")
-
-        try:
-            with conn.cursor() as cur:
-                cur.execute(
-                    load_sql("fetch_personalized_insight_for_chat.sql"),
-                    (insight_id, company_id)
-                )
-                row = cur.fetchone()
-                if row is None:
-                    conn.rollback()
-                    raise LookupError("Инсайт не найден для указанной компании.")
-
-                columns = [description[0] for description in cur.description]
-                insight = dict(zip(columns, row))
-
-                cur.execute(load_sql("fetch_insight_chat_history.sql"), (insight_id,))
-                history = [
-                    {"question": question, "answer": answer}
-                    for question, answer in cur.fetchall()
-                ]
-
-            conn.rollback()
-            return insight, history
-        except LookupError:
-            raise
-        except Exception as e:
-            conn.rollback()
-            logger.error(f"Не удалось загрузить контекст чата: {e}")
-            raise RuntimeError("Не удалось загрузить контекст чата.") from e
-
-    def save_insight_chat_exchange(
-        self,
-        insight_id: str,
-        question: str,
-        answer: str
-    ) -> None:
-        """Сохраняет завершенную пару вопрос/ответ для инсайта."""
-        conn = self.get_connection()
-        if conn is None:
-            raise RuntimeError("Хранилище истории чата недоступно.")
-
-        try:
-            with conn.cursor() as cur:
-                cur.execute(
-                    load_sql("insert_insight_chat_message.sql"),
-                    (insight_id, question, answer)
-                )
-            conn.commit()
-        except Exception as e:
-            conn.rollback()
-            logger.error(f"Не удалось сохранить историю чата: {e}")
-            raise RuntimeError("Не удалось сохранить историю чата.") from e
-
     def fetch_bank_reports(self) -> List[Dict[str, Any]]:
         """Загружает актуальные аналитические отчеты Альфа-Банка для синергии ранжирования."""
-        conn = self.get_connection()
-        if conn is not None:
-            sql = load_sql("fetch_bank_reports.sql")
+        with connection_lease(self._conn) as conn:
+            if conn is None:
+                return self._bank_reports_in_memory()
+
             try:
                 with conn.cursor() as cur:
-                    cur.execute(sql)
+                    cur.execute(load_sql("fetch_bank_reports.sql"))
                     cols = [desc[0] for desc in cur.description]
                     return [dict(zip(cols, row)) for row in cur.fetchall()]
-            except Exception:
+            except Exception as e:
+                logger.warning("Could not load bank reports from PostgreSQL: %s", e, exc_info=True)
                 conn.rollback()
 
-        # Если база недоступна, берем из in-memory документов documents
+            return self._bank_reports_in_memory()
+
+    @staticmethod
+    def _bank_reports_in_memory() -> List[Dict[str, Any]]:
         return [
             {
                 "id": doc.get("id"),
@@ -160,34 +138,146 @@ class PersonalizedInsightPipeline:
         cited_document_ids: List[str] = None
     ) -> str:
         """Сохраняет пошаговую трассировку выполнения агентной логики в таблицу agent_execution_traces."""
-        conn = self.get_connection()
         trace_id = str(uuid.uuid4())
-        if conn is None:
-            return trace_id
-
-        sql = load_sql("insert_agent_trace.sql")
         try:
-            with conn.cursor() as cur:
-                cur.execute(sql, (
-                    trace_id,
-                    insight_id,
-                    company_id,
-                    user_query,
-                    step_number,
-                    agent_role,
-                    model_name,
-                    json.dumps(input_state, ensure_ascii=False),
-                    json.dumps(output_state, ensure_ascii=False),
-                    cited_document_ids or [],
-                    tokens_consumed,
-                    execution_time_ms
-                ))
-                conn.commit()
-                return trace_id
+            with connection_lease(self._conn) as conn:
+                if conn is None:
+                    raise TracePersistenceError(
+                        "Database is unavailable; execution trace was not saved."
+                    )
+
+                with conn.cursor() as cur:
+                    cur.execute(load_sql("insert_agent_trace.sql"), (
+                        trace_id,
+                        insight_id,
+                        company_id,
+                        user_query,
+                        step_number,
+                        agent_role,
+                        model_name,
+                        json.dumps(input_state, ensure_ascii=False),
+                        json.dumps(output_state, ensure_ascii=False),
+                        cited_document_ids or [],
+                        tokens_consumed,
+                        execution_time_ms
+                    ))
+                    conn.commit()
+                    return trace_id
+        except TracePersistenceError:
+            raise
         except Exception as e:
-            logger.warning(f"Не удалось записать трассировку: {e}")
-            conn.rollback()
-            return trace_id
+            logger.error("Не удалось записать трассировку: %s", e, exc_info=True)
+            raise TracePersistenceError("Execution trace could not be saved.") from e
+
+    def _load_cached_insight_for_doc(self, company_id: str, document_id: str) -> Optional[Dict[str, Any]]:
+        try:
+            with connection_lease(self._conn) as conn:
+                if conn is None:
+                    return None
+                with conn.cursor() as cur:
+                    cur.execute("""
+                        SELECT id, company_id, document_id, title, event_facts, summary,
+                               relevance_reason, potential_risks, potential_opportunities,
+                               alfa_bank_position, recommended_actions, bank_product_offers,
+                               sources_grounding, relevance_score, ranking_features,
+                               model_used, agent_trace_id, is_verified
+                        FROM insights
+                        WHERE company_id = %s AND document_id = %s
+                        LIMIT 1
+                    """, (company_id, document_id))
+                    row = cur.fetchone()
+                    if not row:
+                        return None
+                    return {
+                        "id": str(row[0]),
+                        "company_id": row[1],
+                        "document_id": row[2],
+                        "title": row[3],
+                        "event_facts": row[4],
+                        "summary": row[5],
+                        "relevance_reason": row[6],
+                        "potential_risks": row[7],
+                        "potential_opportunities": row[8],
+                        "alfa_bank_position": row[9],
+                        "recommended_actions": row[10] if isinstance(row[10], list) else (json.loads(row[10]) if isinstance(row[10], str) else []),
+                        "bank_product_offers": row[11] if isinstance(row[11], list) else (json.loads(row[11]) if isinstance(row[11], str) else []),
+                        "sources_grounding": row[12] if isinstance(row[12], list) else (json.loads(row[12]) if isinstance(row[12], str) else []),
+                        "relevance_score": float(row[13]) if row[13] is not None else 0.0,
+                        "ranking_features": row[14] if isinstance(row[14], dict) else (json.loads(row[14]) if isinstance(row[14], str) else {}),
+                        "model_used": row[15],
+                        "trace_id": str(row[16]) if row[16] else "",
+                        "is_verified": bool(row[17]),
+                        "messages": []
+                    }
+        except Exception as e:
+            logger.warning("Error checking cached insight for doc %s: %s", document_id, e)
+            return None
+
+    def _save_single_insight(self, company_id: str, insight: Dict[str, Any], trace_id: str, model_used: str = "alfa-agent") -> None:
+        try:
+            # Детерминированный ID для инсайта
+            insight_uuid = insight.get("id") or make_insight_id(company_id, insight["document_id"])
+
+            with connection_lease(self._conn) as conn:
+                if conn is None:
+                    return
+                with conn.cursor() as cur:
+                    cur.execute("""
+                        INSERT INTO insights (
+                            id, company_id, document_id, title, event_facts, summary,
+                            relevance_reason, potential_risks, potential_opportunities,
+                            alfa_bank_position, recommended_actions, bank_product_offers,
+                            sources_grounding, relevance_score, ranking_features,
+                            model_used, agent_trace_id, is_verified
+                        )
+                        VALUES (
+                            %s, %s, %s, %s, %s, %s,
+                            %s, %s, %s,
+                            %s, %s::jsonb, %s::jsonb,
+                            %s::jsonb, %s, %s::jsonb,
+                            %s, %s, %s
+                        )
+                        ON CONFLICT (company_id, document_id) DO UPDATE SET
+                            title = EXCLUDED.title,
+                            event_facts = EXCLUDED.event_facts,
+                            summary = EXCLUDED.summary,
+                            relevance_reason = EXCLUDED.relevance_reason,
+                            potential_risks = EXCLUDED.potential_risks,
+                            potential_opportunities = EXCLUDED.potential_opportunities,
+                            alfa_bank_position = EXCLUDED.alfa_bank_position,
+                            recommended_actions = EXCLUDED.recommended_actions,
+                            bank_product_offers = EXCLUDED.bank_product_offers,
+                            sources_grounding = EXCLUDED.sources_grounding,
+                            relevance_score = EXCLUDED.relevance_score,
+                            ranking_features = EXCLUDED.ranking_features,
+                            model_used = EXCLUDED.model_used,
+                            agent_trace_id = EXCLUDED.agent_trace_id,
+                            is_verified = EXCLUDED.is_verified
+                    """, (
+                        insight_uuid,
+                        company_id,
+                        insight["document_id"],
+                        insight.get("title", "Бизнес-инсайт"),
+                        insight.get("event_facts", "") or insight.get("summary", "Факты"),
+                        insight.get("summary", "") or insight.get("event_facts", ""),
+                        insight.get("relevance_reason", ""),
+                        insight.get("potential_risks", ""),
+                        insight.get("potential_opportunities", ""),
+                        insight.get("alfa_bank_position", ""),
+                        json.dumps(insight.get("recommended_actions", []), ensure_ascii=False),
+                        json.dumps(insight.get("bank_product_offers", []), ensure_ascii=False),
+                        json.dumps(insight.get("sources_grounding", []), ensure_ascii=False),
+                        insight.get("relevance_score", 0.0),
+                        json.dumps(insight.get("ranking_features", {}), ensure_ascii=False),
+                        model_used,
+                        trace_id or "",
+                        True
+                    ))
+                conn.commit()
+                insight["id"] = insight_uuid
+                logger.info("Persisted insight %s (doc %s) to PostgreSQL", insight_uuid, insight["document_id"])
+        except Exception as e:
+            logger.warning("Error saving single insight %s: %s", insight.get("id"), e)
 
     def save_insight_to_db(
         self,
@@ -199,44 +289,15 @@ class PersonalizedInsightPipeline:
         model_used: str,
         agent_trace_id: str
     ) -> str:
-        """Сохраняет сформированный инсайт в personalized_insights."""
-        conn = self.get_connection()
-        insight_id = str(uuid.uuid4())
-        if conn is None:
-            return insight_id
-        sql = load_sql("insert_personalized_insight.sql")
-        try:
-            with conn.cursor() as cur:
-                cur.execute(sql, (
-                    insight_id,
-                    company_id,
-                    document_id,
-                    insight_data.get("title", "Бизнес-инсайт"),
-                    insight_data.get("event_facts", ""),
-                    insight_data.get("relevance_reason", ""),
-                    insight_data.get("potential_risks", ""),
-                    insight_data.get("potential_opportunities", ""),
-                    insight_data.get("alfa_bank_position", ""),
-                    json.dumps(insight_data.get("recommended_actions", []), ensure_ascii=False),
-                    json.dumps(insight_data.get("bank_product_offers", []), ensure_ascii=False),
-                    json.dumps(insight_data.get("sources_grounding", []), ensure_ascii=False),
-                    relevance_score,
-                    json.dumps(ranking_features, ensure_ascii=False),
-                    model_used,
-                    agent_trace_id
-                ))
-                conn.commit()
-                return insight_id
-        except Exception as e:
-            logger.error(f"Ошибка сохранения инсайта: {e}")
-            conn.rollback()
-            return insight_id
+        self._save_single_insight(company_id, insight_data, agent_trace_id, model_used)
+        return str(uuid.uuid4())
 
     def run_personalized_feed_generation(
         self,
         company_id: str,
         user_query: Optional[str] = None,
-        top_n_insights: int = 3
+        top_n_insights: int = 3,
+        offset: int = 0
     ) -> Dict[str, Any]:
         """
         Сквозной запуск пайплайна формирования персональной ленты инсайтов:
@@ -247,13 +308,46 @@ class PersonalizedInsightPipeline:
         5. Полная трассировка всех шагов.
         """
         start_time = time.time()
+        if top_n_insights <= 0:
+            raise ValueError("top_n_insights must be positive")
+        if offset < 0:
+            raise ValueError("offset must be non-negative")
+
+        max_top_n = DEFAULT_MAX_TOP_N_INSIGHTS
+        try:
+            max_top_n = int(os.environ.get("MAX_TOP_N_INSIGHTS", "") or DEFAULT_MAX_TOP_N_INSIGHTS)
+        except ValueError:
+            pass
+        if max_top_n < 1:
+            max_top_n = DEFAULT_MAX_TOP_N_INSIGHTS
+        if top_n_insights > max_top_n:
+            logger.info("top_n_insights %d capped to %d to keep latency within budget", top_n_insights, max_top_n)
+            top_n_insights = max_top_n
+        window_size = offset + top_n_insights
 
         # Шаг 1: Загрузка профиля компании и связей у бэкенда через gRPC
         company = self.fetch_company_profile(company_id)
         if not company:
-            return {"status": "error", "message": f"Компания {company_id} не найдена."}
+            raise CompanyNotFoundError(f"Компания {company_id} не найдена.")
 
         related_companies = self.company_client.get_related_companies(company_id)
+        company["related_companies"] = related_companies
+        all_rel_ids = related_companies.get("all_related_ids", [])
+        if all_rel_ids:
+            with connection_lease(self._conn) as conn:
+                if conn:
+                    try:
+                        with conn.cursor() as cur:
+                            cur.execute(
+                                "SELECT DISTINCT main_okved_code, main_okved_name FROM companies WHERE synthetic_u = ANY(%s)",
+                                (all_rel_ids,)
+                            )
+                            rows = cur.fetchall()
+                            company["related_okveds"] = [r[0] for r in rows if r[0]]
+                            company["related_names"] = [r[1] for r in rows if r[1]]
+                    except Exception as e:
+                        logger.warning("Could not load related okveds for %s: %s", company_id, e)
+
         company_context_str = self.extractor.format_company_context(company)
 
         # Шаг 2: Гибридный поиск кандидатов (с учетом графа связей из бэкенда)
@@ -261,7 +355,7 @@ class PersonalizedInsightPipeline:
             company_profile=company,
             user_query=user_query,
             related_companies=related_companies,
-            top_k=20
+            top_k=max(20, window_size)
         )
 
         bank_reports = self.fetch_bank_reports()
@@ -271,25 +365,38 @@ class PersonalizedInsightPipeline:
             documents=candidate_docs,
             company=company,
             bank_reports=bank_reports,
-            top_k=top_n_insights
-        )
+            top_k=window_size
+        )[offset:window_size]
 
         insights = []
         traces = []
+        failed_docs = []
 
-        # Шаг 4: Агентная генерация для Top новостей
-        for idx, doc in enumerate(ranked_docs, start=1):
+        # Шаг 4: Агентная генерация для Top новостей (параллельно через ThreadPoolExecutor)
+        from concurrent.futures import ThreadPoolExecutor
+
+        def _process_one_doc(item):
+            idx, doc = item
             doc_id = doc.get("document_id")
+            if not isinstance(doc_id, str) or not doc_id.strip():
+                raise ValueError("document_id is required for insight identity")
+
+            # Шаг 4.1: Мгновенная проверка кэша в PostgreSQL перед вызовом LLM
+            cached = self._load_cached_insight_for_doc(company_id, doc_id)
+            if cached:
+                cached["relevance_score"] = doc.get("relevance_score")
+                cached["ranking_features"] = doc.get("ranking_features")
+                logger.info("Found cached insight %s for doc %s, skipping LLM call", cached.get("id"), doc_id)
+                return cached, cached.get("trace_id", "")
+
             step_start = time.time()
 
-            # Инструмент: поиск экспертизы Альфа-Банка
             bank_stance = self.bank_retriever.retrieve_relevant_bank_stance(
                 news_title=doc.get("title", ""),
-                news_text=doc.get("raw_text", ""),
+                news_text=doc.get("raw_text") or doc.get("summary", ""),
                 category=doc.get("category", "")
             )
 
-            # Синтез и самопроверка
             insight_data, tokens, trace_meta = self.reasoner.generate_insight(
                 company_context_str=company_context_str,
                 company_profile=company,
@@ -300,7 +407,6 @@ class PersonalizedInsightPipeline:
 
             step_elapsed = int((time.time() - step_start) * 1000)
 
-            # Сохранение трассировки шага
             trace_id = self.record_trace(
                 company_id=company_id,
                 insight_id=None,
@@ -315,26 +421,73 @@ class PersonalizedInsightPipeline:
                 cited_document_ids=[doc_id]
             )
 
-            # Сохранение готового инсайта
-            insight_id = self.save_insight_to_db(
-                company_id=company_id,
-                document_id=doc_id,
-                insight_data=insight_data,
-                relevance_score=doc.get("relevance_score", 0.0),
-                ranking_features=doc.get("ranking_features", {}),
-                model_used=trace_meta.get("model_used", "alfa-agent"),
-                agent_trace_id=trace_id
-            )
-
+            insight_id = make_insight_id(company_id, doc_id)
             insight_data["id"] = insight_id
+            insight_data["company_id"] = company_id
             insight_data["document_id"] = doc_id
             insight_data["relevance_score"] = doc.get("relevance_score")
             insight_data["ranking_features"] = doc.get("ranking_features")
             insight_data["trace_id"] = trace_id
             insight_data["messages"] = []
 
-            insights.append(insight_data)
-            traces.append(trace_id)
+            # Шаг 4.2: Инкрементальное сохранение в PostgreSQL сразу же после генерации
+            self._save_single_insight(company_id, insight_data, trace_id, trace_meta.get("model_used", "alfa-agent"))
+
+            return insight_data, trace_id
+
+        def _safe_process_one_doc(item):
+            # Отказ одного документа (сбой LLM, битый JSON) не должен ронять
+            # весь запрос ленты — пропускаем и отдаём остальные.
+            try:
+                return _process_one_doc(item)
+            except Exception as e:
+                doc_id = item[1].get("document_id") if len(item) > 1 else "?"
+                logger.error("Insight generation failed for document %s: %s", doc_id, e)
+                failed_docs.append(str(doc_id))
+                return None
+
+        if ranked_docs:
+            max_workers_cfg = int(os.environ.get("FEED_GENERATION_WORKERS", "2"))
+            workers = max(1, min(len(ranked_docs), max_workers_cfg))
+            budget = feed_budget_seconds()
+            executor = ThreadPoolExecutor(max_workers=workers)
+            futures = {
+                executor.submit(_safe_process_one_doc, item): item
+                for item in enumerate(ranked_docs, start=1)
+            }
+            results_by_index: Dict[int, Optional[Tuple[Dict[str, Any], str]]] = {}
+            timed_out = False
+            try:
+                # as_completed с общим дедлайном: результаты собираем по мере готовности,
+                # порядок итоговой ленты восстанавливаем по исходному ранжированию.
+                for future in as_completed(futures, timeout=budget):
+                    idx = futures[future][0]
+                    results_by_index[idx] = future.result()
+            except FuturesTimeoutError:
+                timed_out = True
+                for future, item in futures.items():
+                    if item[0] not in results_by_index:
+                        doc_id = item[1].get("document_id") if len(item) > 1 else "?"
+                        failed_docs.append(str(doc_id))
+                logger.warning(
+                    "Feed budget %.0fs exhausted: %d/%d documents skipped to keep the response bounded",
+                    budget, len(failed_docs), len(ranked_docs)
+                )
+            finally:
+                # Не ждём зависшие генерации: их результаты уже не попадут в ответ.
+                executor.shutdown(wait=False, cancel_futures=True)
+
+            for idx in sorted(results_by_index):
+                item = results_by_index[idx]
+                if item is None:
+                    continue
+                ins, tr = item
+                insights.append(ins)
+                traces.append(tr)
+
+        if failed_docs and not timed_out:
+            logger.warning("Feed generation: %d/%d documents failed and were skipped: %s",
+                           len(failed_docs), len(ranked_docs), failed_docs)
 
         total_elapsed_ms = int((time.time() - start_time) * 1000)
 

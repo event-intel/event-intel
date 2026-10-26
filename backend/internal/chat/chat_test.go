@@ -2,9 +2,12 @@ package chat
 
 import (
 	"context"
+	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/event-intel/event-intel/backend/internal/feed"
 	"github.com/google/uuid"
@@ -30,19 +33,22 @@ func (p *chatTestInsights) Get(_ context.Context, _ uuid.UUID, insightID uuid.UU
 }
 
 type recordingConversation struct {
-	conversationID uuid.UUID
-	message        string
-	history        MessagePage
+	message      string
+	historyCount int
 }
 
-func (c *recordingConversation) Generate(_ context.Context, _ feed.Insight, conversationID uuid.UUID, message string) (string, error) {
-	c.conversationID, c.message = conversationID, message
-	return StubAnswer, nil
+type longConversation struct{}
+
+func (longConversation) Generate(context.Context, feed.Insight, string, []Message) (string, error) {
+	return strings.Repeat("а", MaxMessageRunes+1), nil
 }
 
-func (c *recordingConversation) ListHistory(_ context.Context, _ feed.Insight, conversationID uuid.UUID, _, _ int) (MessagePage, error) {
-	c.conversationID = conversationID
-	return c.history, nil
+const testAnswer = "Тестовый ответ консультанта"
+
+func (c *recordingConversation) Generate(_ context.Context, _ feed.Insight, message string, history []Message) (string, error) {
+	c.message = message
+	c.historyCount = len(history)
+	return testAnswer, nil
 }
 
 type chatTestRepository struct {
@@ -50,10 +56,17 @@ type chatTestRepository struct {
 	companyID string
 	threads   map[uuid.UUID]ThreadRecord
 	byOwner   map[[2]uuid.UUID]uuid.UUID
+	messages  map[uuid.UUID][]Message
+	locked    map[uuid.UUID]bool
 }
 
 func newChatTestRepository() *chatTestRepository {
-	return &chatTestRepository{threads: make(map[uuid.UUID]ThreadRecord), byOwner: make(map[[2]uuid.UUID]uuid.UUID)}
+	return &chatTestRepository{
+		threads:  make(map[uuid.UUID]ThreadRecord),
+		byOwner:  make(map[[2]uuid.UUID]uuid.UUID),
+		messages: make(map[uuid.UUID][]Message),
+		locked:   make(map[uuid.UUID]bool),
+	}
 }
 
 func (r *chatTestRepository) GetOrCreateThread(_ context.Context, id, userID, insightID uuid.UUID, createdAt time.Time) (Thread, bool, error) {
@@ -79,10 +92,42 @@ func (r *chatTestRepository) GetThreadForUser(_ context.Context, threadID, userI
 	return thread, nil
 }
 
+func (r *chatTestRepository) ListMessages(_ context.Context, threadID uuid.UUID, offset, limit int) ([]Message, bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	all := r.messages[threadID]
+	if offset >= len(all) {
+		return []Message{}, false, nil
+	}
+	end := offset + limit
+	hasMore := false
+	if end < len(all) {
+		hasMore = true
+	} else {
+		end = len(all)
+	}
+	res := make([]Message, end-offset)
+	copy(res, all[offset:end])
+	return res, hasMore, nil
+}
+
+func (r *chatTestRepository) SaveMessage(_ context.Context, msg Message) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.messages[msg.ThreadID] = append(r.messages[msg.ThreadID], msg)
+	return nil
+}
+
+func (r *chatTestRepository) CountMessages(_ context.Context, threadID uuid.UUID) (int, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.messages[threadID]), nil
+}
+
 func newChatTestService(repo *chatTestRepository, companyID string, insightID uuid.UUID, conversation Conversation) *Service {
 	repo.companyID = companyID
 	return NewService(repo,
-		&chatTestInsights{insight: feed.Insight{ID: insightID, CompanyID: companyID, MLInsightID: "ml-insight"}},
+		&chatTestInsights{insight: feed.Insight{ID: insightID, CompanyID: companyID, Title: "Test Insight", EventFacts: "Some facts"}},
 		chatTestAccess{allowed: map[string]bool{companyID: true}}, conversation)
 }
 
@@ -100,7 +145,7 @@ func TestRepeatedChatCreationReturnsSameThread(t *testing.T) {
 	}
 }
 
-func TestAddMessageDelegatesConversationToMLAdapter(t *testing.T) {
+func TestAddMessageDelegatesAndSavesToBackendDB(t *testing.T) {
 	repo := newChatTestRepository()
 	companyID, insightID, userID := "U_67", uuid.New(), uuid.New()
 	conversation := &recordingConversation{}
@@ -113,10 +158,83 @@ func TestAddMessageDelegatesConversationToMLAdapter(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if conversation.conversationID != thread.ID || conversation.message != "Что это значит?" {
-		t.Fatalf("conversation received id=%s message=%q", conversation.conversationID, conversation.message)
+	if conversation.message != "Что это значит?" {
+		t.Fatalf("conversation received message=%q", conversation.message)
 	}
-	if exchange.User.Content != "Что это значит?" || exchange.Assistant.Content != StubAnswer {
+	if exchange.User.Content != "Что это значит?" || exchange.Assistant.Content != testAnswer {
 		t.Fatalf("unexpected exchange: %+v", exchange)
+	}
+
+	// Verify messages saved in Backend DB repository
+	page, err := service.ListMessages(context.Background(), userID, thread.ID, "", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Items) != 2 {
+		t.Fatalf("expected 2 messages in repository, got %d", len(page.Items))
+	}
+	if page.Items[0].Role != "user" || page.Items[0].Content != "Что это значит?" {
+		t.Fatalf("unexpected user message: %+v", page.Items[0])
+	}
+	if page.Items[1].Role != "assistant" || page.Items[1].Content != testAnswer {
+		t.Fatalf("unexpected assistant message: %+v", page.Items[1])
+	}
+
+	// Second message passes history to conversation
+	_, err = service.AddMessage(context.Background(), userID, thread.ID, "Второй вопрос")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if conversation.historyCount != 2 {
+		t.Fatalf("expected 2 history messages passed to conversation, got %d", conversation.historyCount)
+	}
+}
+
+func TestAddMessageEnforces20MessageLimit(t *testing.T) {
+	repo := newChatTestRepository()
+	companyID, insightID, userID := "U_67", uuid.New(), uuid.New()
+	conversation := &recordingConversation{}
+	service := newChatTestService(repo, companyID, insightID, conversation)
+	thread, _, err := service.GetOrCreate(context.Background(), userID, insightID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Send 10 exchanges = 20 messages (10 user + 10 assistant)
+	for i := 0; i < 10; i++ {
+		_, err := service.AddMessage(context.Background(), userID, thread.ID, "Вопрос")
+		if err != nil {
+			t.Fatalf("unexpected error on message %d: %v", i+1, err)
+		}
+	}
+
+	// 11th message must be rejected because count is 20
+	_, err = service.AddMessage(context.Background(), userID, thread.ID, "21-е сообщение")
+	if !errors.Is(err, ErrMessageLimitReached) {
+		t.Fatalf("expected ErrMessageLimitReached, got %v", err)
+	}
+
+	// Verify only 20 messages in repository
+	count, _ := repo.CountMessages(context.Background(), thread.ID)
+	if count != 20 {
+		t.Fatalf("expected exactly 20 messages, got %d", count)
+	}
+}
+
+func TestAddMessageAcceptsGeneratedAnswerLongerThanUserLimit(t *testing.T) {
+	repo := newChatTestRepository()
+	companyID, insightID, userID := "U_67", uuid.New(), uuid.New()
+	service := newChatTestService(repo, companyID, insightID, longConversation{})
+	thread, _, err := service.GetOrCreate(context.Background(), userID, insightID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	exchange, err := service.AddMessage(context.Background(), userID, thread.ID, "Вопрос")
+	if err != nil {
+		t.Fatalf("expected a valid long generated answer, got %v", err)
+	}
+	if utf8.RuneCountInString(exchange.Assistant.Content) != MaxMessageRunes+1 {
+		t.Fatalf("unexpected generated answer length")
 	}
 }

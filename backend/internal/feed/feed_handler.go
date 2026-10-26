@@ -2,6 +2,7 @@ package feed
 
 import (
 	"errors"
+	"log"
 	"net/http"
 	"strconv"
 
@@ -44,7 +45,12 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	page, err := h.service.List(r.Context(), userID, companyID, r.URL.Query().Get("q"), r.URL.Query().Get("cursor"), limit)
+	var page Page
+	if r.URL.Query().Get("cached") == "true" {
+		page, err = h.service.ListCached(r.Context(), userID, companyID, r.URL.Query().Get("q"), r.URL.Query().Get("cursor"), limit)
+	} else {
+		page, err = h.service.List(r.Context(), userID, companyID, r.URL.Query().Get("q"), r.URL.Query().Get("cursor"), limit)
+	}
 	handleResult(w, page, err)
 }
 
@@ -70,6 +76,7 @@ func handleResult(w http.ResponseWriter, result any, err error) {
 	case errors.Is(err, ErrInvalidInput):
 		httpapi.WriteError(w, http.StatusBadRequest, "invalid_input", "Pagination parameters are invalid")
 	case err != nil:
+		log.Printf("feed handler error: %v", err)
 		if !httpapi.WriteGRPCError(w, err) {
 			httpapi.WriteError(w, http.StatusInternalServerError, "internal_error", "An internal error occurred")
 		}

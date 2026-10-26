@@ -5,15 +5,18 @@ import (
 	"net/http"
 	"strconv"
 
+	"github.com/event-intel/event-intel/backend/internal/auth"
+	"github.com/event-intel/event-intel/backend/internal/httpapi"
 	"github.com/go-chi/chi/v5"
 )
 
 type Handler struct {
 	service *Service
+	access  AccessChecker
 }
 
-func NewHandler(service *Service) *Handler {
-	return &Handler{service: service}
+func NewHandler(service *Service, access AccessChecker) *Handler {
+	return &Handler{service: service, access: access}
 }
 
 func (h *Handler) Routes() chi.Router {
@@ -34,6 +37,9 @@ func (h *Handler) getCompanyProfile(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":"missing company id"}`, http.StatusBadRequest)
 		return
 	}
+	if !h.authorizeCompany(w, r, id) {
+		return
+	}
 
 	comp, err := h.service.GetCompanyProfile(r.Context(), id)
 	if err != nil {
@@ -49,6 +55,9 @@ func (h *Handler) getRelatedCompanies(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	if id == "" {
 		http.Error(w, `{"error":"missing company id"}`, http.StatusBadRequest)
+		return
+	}
+	if !h.authorizeCompany(w, r, id) {
 		return
 	}
 
@@ -67,4 +76,22 @@ func (h *Handler) getRelatedCompanies(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(res)
+}
+
+func (h *Handler) authorizeCompany(w http.ResponseWriter, r *http.Request, companyID string) bool {
+	userID, ok := auth.UserIDFromContext(r.Context())
+	if !ok {
+		httpapi.WriteError(w, http.StatusUnauthorized, "unauthorized", "Bearer token required")
+		return false
+	}
+	allowed, err := h.access.HasAccess(r.Context(), userID, companyID)
+	if err != nil {
+		httpapi.WriteError(w, http.StatusInternalServerError, "internal_error", "An internal error occurred")
+		return false
+	}
+	if !allowed {
+		httpapi.WriteError(w, http.StatusNotFound, "not_found", "Resource not found")
+		return false
+	}
+	return true
 }

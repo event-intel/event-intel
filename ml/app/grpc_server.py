@@ -7,13 +7,14 @@ Provides high-performance inter-service communication with Core Go Backend.
 import os
 import json
 import logging
+import uuid
 from concurrent import futures
-from typing import Dict, Any, Optional
+from typing import Optional
 
 import grpc
-from google.protobuf.json_format import MessageToDict
 
 from app.pb import agent_pb2, agent_pb2_grpc
+from app.database.connection import ConnectionPoolExhausted, connection_lease, load_sql
 from app.pipeline.feed_generator import PersonalizedInsightPipeline
 from app.server import generate_insight_chat_reply, ChatServiceUnavailable
 
@@ -25,7 +26,6 @@ class AgentServiceImplementation(agent_pb2_grpc.AgentServiceServicer):
     gRPC Servicer, реализующий все методы агента:
     - GeneratePersonalizedFeed
     - SendChatMessage
-    - GetChatHistory
     - GetExecutionTrace
     """
 
@@ -46,13 +46,16 @@ class AgentServiceImplementation(agent_pb2_grpc.AgentServiceServicer):
         )
         if not request.company_id:
             context.abort(grpc.StatusCode.INVALID_ARGUMENT, "company_id is required")
+        if request.offset < 0:
+            context.abort(grpc.StatusCode.INVALID_ARGUMENT, "offset must be non-negative")
 
         try:
             top_n = request.top_n if request.top_n > 0 else 3
             res = self.insight_pipeline.run_personalized_feed_generation(
                 company_id=request.company_id,
                 user_query=request.user_query or None,
-                top_n_insights=top_n
+                top_n_insights=top_n,
+                offset=request.offset
             )
 
             insights_proto = []
@@ -117,6 +120,9 @@ class AgentServiceImplementation(agent_pb2_grpc.AgentServiceServicer):
                 trace_ids=[str(t) for t in res.get("traces", [])],
                 execution_time_ms=int(res.get("execution_time_ms") or 0)
             )
+        except RuntimeError as e:
+            logger.error(f"GeneratePersonalizedFeed unavailable: {e}")
+            context.abort(grpc.StatusCode.UNAVAILABLE, str(e))
         except Exception as e:
             logger.error(f"GeneratePersonalizedFeed failed: {e}", exc_info=True)
             context.abort(grpc.StatusCode.INTERNAL, str(e))
@@ -136,10 +142,33 @@ class AgentServiceImplementation(agent_pb2_grpc.AgentServiceServicer):
             context.abort(grpc.StatusCode.INVALID_ARGUMENT, "company_id, insight_id, and message are required")
 
         try:
+            insight_dict = None
+            if request.HasField("insight"):
+                ins = request.insight
+                insight_dict = {
+                    "id": ins.id,
+                    "document_id": ins.document_id,
+                    "title": ins.title,
+                    "event_facts": ins.event_facts,
+                    "relevance_reason": ins.relevance_reason,
+                    "potential_risks": ins.potential_risks,
+                    "potential_opportunities": ins.potential_opportunities,
+                    "alfa_bank_position": ins.alfa_bank_position,
+                    "recommended_actions": list(ins.recommended_actions),
+                    "relevance_score": ins.relevance_score,
+                }
+
+            history_list = [
+                {"role": msg.role, "content": msg.content}
+                for msg in request.history
+            ]
+
             result = generate_insight_chat_reply(
                 company_id=request.company_id,
                 insight_id=request.insight_id,
-                message=request.message
+                message=request.message,
+                insight=insight_dict,
+                history=history_list
             )
             chat_msgs = [
                 agent_pb2.ChatMessage(
@@ -163,51 +192,6 @@ class AgentServiceImplementation(agent_pb2_grpc.AgentServiceServicer):
             logger.error(f"SendChatMessage failed: {e}", exc_info=True)
             context.abort(grpc.StatusCode.INTERNAL, str(e))
 
-    def GetChatHistory(
-        self,
-        request: agent_pb2.ChatHistoryRequest,
-        context: grpc.ServicerContext
-    ) -> agent_pb2.ChatHistoryResponse:
-        logger.info(
-            "gRPC GetChatHistory called: company_id=%s, insight_id=%s, conversation_id=%s",
-            request.company_id,
-            request.insight_id,
-            request.conversation_id
-        )
-        try:
-            _, exchanges = self.insight_pipeline.fetch_insight_chat_context(
-                request.company_id,
-                request.insight_id
-            )
-            items = []
-            for idx, ex in enumerate(exchanges):
-                items.append(agent_pb2.ChatHistoryMessage(
-                    id=f"{request.insight_id}-q-{idx}",
-                    role="user",
-                    content=str(ex.get("question", "")),
-                    created_at_unix_ms=0
-                ))
-                items.append(agent_pb2.ChatHistoryMessage(
-                    id=f"{request.insight_id}-a-{idx}",
-                    role="assistant",
-                    content=str(ex.get("answer", "")),
-                    created_at_unix_ms=0
-                ))
-
-            offset = max(0, int(request.offset))
-            limit = int(request.limit) if request.limit > 0 else len(items)
-            paged_items = items[offset:offset + limit]
-            has_more = (offset + limit) < len(items)
-
-            return agent_pb2.ChatHistoryResponse(
-                items=paged_items,
-                next_offset=offset + len(paged_items),
-                has_more=has_more
-            )
-        except Exception as e:
-            logger.error(f"GetChatHistory failed: {e}", exc_info=True)
-            context.abort(grpc.StatusCode.INTERNAL, str(e))
-
     def GetExecutionTrace(
         self,
         request: agent_pb2.TraceRequest,
@@ -216,17 +200,53 @@ class AgentServiceImplementation(agent_pb2_grpc.AgentServiceServicer):
         logger.info("gRPC GetExecutionTrace called: trace_id=%s", request.trace_id)
         if not request.trace_id:
             context.abort(grpc.StatusCode.INVALID_ARGUMENT, "trace_id is required")
+        try:
+            trace_uuid = uuid.UUID(request.trace_id)
+        except ValueError:
+            context.abort(grpc.StatusCode.INVALID_ARGUMENT, "trace_id must be a UUID")
+
+        trace = None
+        storage_unavailable = False
+        try:
+            with connection_lease(self.insight_pipeline._conn) as conn:
+                if conn is None:
+                    storage_unavailable = True
+                else:
+                    with conn.cursor() as cur:
+                        cur.execute(load_sql("get_agent_trace.sql"), (str(trace_uuid),))
+                        row = cur.fetchone()
+                        if row is not None:
+                            trace = dict(zip((desc[0] for desc in cur.description), row))
+        except ConnectionPoolExhausted as e:
+            context.abort(grpc.StatusCode.UNAVAILABLE, str(e))
+        except Exception as e:
+            logger.error("GetExecutionTrace failed for %s: %s", request.trace_id, e, exc_info=True)
+            context.abort(grpc.StatusCode.INTERNAL, "Failed to load execution trace")
+
+        if storage_unavailable:
+            context.abort(grpc.StatusCode.UNAVAILABLE, "Trace storage is unavailable")
+        if trace is None:
+            context.abort(grpc.StatusCode.NOT_FOUND, "Execution trace not found")
+
+        try:
+            tokens_consumed = int(trace["tokens_consumed"])
+            execution_time_ms = int(trace["execution_time_ms"])
+            if tokens_consumed < 0 or execution_time_ms < 0:
+                raise ValueError("trace metrics must be non-negative")
+        except (TypeError, ValueError) as e:
+            logger.error("Execution trace %s has invalid metrics: %s", request.trace_id, e)
+            context.abort(grpc.StatusCode.INTERNAL, "Execution trace contains invalid metrics")
 
         return agent_pb2.TraceResponse(
-            trace_id=request.trace_id,
-            company_id="",
-            step_number=1,
-            agent_role="Macroeconomic Corporate Advisor",
-            model_name=os.environ.get("LLM_MODEL", "Qwen3.6-35B-A3B"),
-            input_state_json="{}",
-            output_state_json="{}",
-            tokens_consumed=850,
-            execution_time_ms=120
+            trace_id=str(trace["trace_id"]),
+            company_id=str(trace["company_id"]),
+            step_number=int(trace["step_number"]),
+            agent_role=str(trace["agent_role"]),
+            model_name=str(trace["model_name"]),
+            input_state_json=json.dumps(trace["input_state"], ensure_ascii=False),
+            output_state_json=json.dumps(trace["output_state"], ensure_ascii=False),
+            tokens_consumed=tokens_consumed,
+            execution_time_ms=execution_time_ms
         )
 
 

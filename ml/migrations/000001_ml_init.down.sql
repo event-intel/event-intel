@@ -3,5 +3,4 @@
 -- ====================================================================
 
 DROP TABLE IF EXISTS agent_execution_traces CASCADE;
-DROP TABLE IF EXISTS personalized_insights CASCADE;
 DROP TABLE IF EXISTS documents CASCADE;

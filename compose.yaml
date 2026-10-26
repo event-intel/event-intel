@@ -2,6 +2,7 @@ services:
   postgres:
     image: pgvector/pgvector:pg16
     container_name: event_intel_postgres
+    restart: unless-stopped
     environment:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: postgres
@@ -13,62 +14,121 @@ services:
       - ./backend/migrations/000001_users.up.sql:/docker-entrypoint-initdb.d/001_backend_users.sql:ro
       - ./backend/migrations/000002_companies.up.sql:/docker-entrypoint-initdb.d/002_backend_companies.sql:ro
       - ./backend/migrations/000003_insights_chat.up.sql:/docker-entrypoint-initdb.d/003_backend_insights_chat.sql:ro
+      - ./backend/migrations/000004_personalized_cache.up.sql:/docker-entrypoint-initdb.d/004_backend_personalized_cache.sql:ro
       - ./ml/migrations/000001_ml_init.up.sql:/docker-entrypoint-initdb.d/101_ml_init.sql:ro
-      - ./ml/migrations/000002_insight_chat_history.up.sql:/docker-entrypoint-initdb.d/102_ml_insight_chat_history.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres -d event_intel"]
       interval: 5s
       timeout: 5s
       retries: 10
 
+  # Единый идемпотентный раннер: применяет ВСЕ up-миграции (backend + ml).
+  # Все миграции написаны идемпотентно (IF NOT EXISTS), поэтому повторный
+  # запуск после initdb безопасен, а новые файлы подхватываются автоматически.
+  db-migrate:
+    image: pgvector/pgvector:pg16
+    restart: "no"
+    environment:
+      PGPASSWORD: postgres
+    entrypoint: ["sh", "-c"]
+    command:
+      - |
+        set -e
+        for f in /migrations/backend/*.up.sql /migrations/ml/*.up.sql; do
+          echo "Applying migration: $$f"
+          psql -h postgres -U postgres -d event_intel -v ON_ERROR_STOP=1 -f "$$f"
+        done
+        echo "All migrations applied."
+    volumes:
+      - ./backend/migrations:/migrations/backend:ro
+      - ./ml/migrations:/migrations/ml:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+
   ml:
     build:
       context: ./ml
       dockerfile: Dockerfile
     container_name: event_intel_ml
+    restart: unless-stopped
     environment:
       DATABASE_URL: postgres://postgres:postgres@postgres:5432/event_intel?sslmode=disable
       PORT: "8000"
       GRPC_PORT: "50052"
-      LLM_MODEL: "Qwen3.6-35B-A3B"
-      EMBEDDING_MODEL: "text-embedding-3-small"
+      DB_POOL_MAX_CONNECTIONS: "${DB_POOL_MAX_CONNECTIONS:-10}"
+      DB_POOL_WAIT_TIMEOUT_SECONDS: "${DB_POOL_WAIT_TIMEOUT_SECONDS:-5}"
+      LLM_MODEL: "${LLM_MODEL:-deepseek/deepseek-v4.1-flash}"
+      ETL_LLM_MODEL: "${ETL_LLM_MODEL:-google/gemma-4-26b-a4b-it}"
+      REASONER_LLM_MODEL: "${REASONER_LLM_MODEL:-qwen/qwen3.6-35b-a3b}"
+      CHAT_LLM_MODEL: "${CHAT_LLM_MODEL:-qwen/qwen3.6-35b-a3b}"
+      EMBEDDING_MODEL: "${EMBEDDING_MODEL:-sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2}"
+      EMBEDDING_PROVIDER: "${EMBEDDING_PROVIDER:-local}"
+      INSIGHT_MAX_TOKENS: "${INSIGHT_MAX_TOKENS:-8192}"
+      CHAT_MAX_TOKENS: "${CHAT_MAX_TOKENS:-8192}"
+      FEED_GENERATION_BUDGET: "${FEED_GENERATION_BUDGET:-240}"
+      FEED_GENERATION_WORKERS: "${FEED_GENERATION_WORKERS:-2}"
+      LLM_HTTP_TIMEOUT: "${LLM_HTTP_TIMEOUT:-180}"
+      CHAT_LLM_TIMEOUT: "${CHAT_LLM_TIMEOUT:-120}"
+      # Жёсткий потолок LLM-генераций на один запрос ленты (защита от 504)
+      MAX_TOP_N_INSIGHTS: "${MAX_TOP_N_INSIGHTS:-5}"
       LLM_API_KEY: "${LLM_API_KEY:-}"
-      LLM_BASE_URL: "${LLM_BASE_URL:-}"
+      LLM_BASE_URL: "${LLM_BASE_URL:-https://changellenge.up.railway.app/v1}"
+      LLM_FALLBACK_BASE_URL: "${LLM_FALLBACK_BASE_URL:-https://api.alfahack-gateway26.ru/v1}"
       BACKEND_GRPC_ADDR: "backend:50051"
       ANALYTICS_DIR: "/app/data/analytics"
+      CORS_ORIGINS: "${CORS_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}"
     volumes:
       - ./data/analytics:/app/data/analytics:ro
+      - ./ml/app:/app/app:ro
     ports:
       - "8000:8000"
       - "50052:50052"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8000/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
     depends_on:
-      postgres:
-        condition: service_healthy
+      db-migrate:
+        condition: service_completed_successfully
 
   ml-news-worker:
     build:
       context: ./ml
       dockerfile: Dockerfile
     container_name: event_intel_ml_news_worker
+    restart: unless-stopped
     command: ["python3", "-m", "app.etl.worker"]
     environment:
       DATABASE_URL: "postgresql://postgres:postgres@postgres:5432/event_intel?sslmode=disable"
       NEWS_POLL_INTERVAL_SECONDS: "${NEWS_POLL_INTERVAL_SECONDS:-3600}"
+      DB_POOL_MAX_CONNECTIONS: "${DB_POOL_MAX_CONNECTIONS:-10}"
+      DB_POOL_WAIT_TIMEOUT_SECONDS: "${DB_POOL_WAIT_TIMEOUT_SECONDS:-5}"
       ANALYTICS_DIR: "/app/data/analytics"
-      LLM_MODEL: "Qwen3.6-35B-A3B"
-      EMBEDDING_MODEL: "text-embedding-3-small"
+      LLM_MODEL: "${LLM_MODEL:-deepseek/deepseek-v4.1-flash}"
+      ETL_LLM_MODEL: "${ETL_LLM_MODEL:-google/gemma-4-26b-a4b-it}"
+      REASONER_LLM_MODEL: "${REASONER_LLM_MODEL:-qwen/qwen3.6-35b-a3b}"
+      CHAT_LLM_MODEL: "${CHAT_LLM_MODEL:-qwen/qwen3.6-35b-a3b}"
+      EMBEDDING_MODEL: "${EMBEDDING_MODEL:-sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2}"
+      EMBEDDING_PROVIDER: "${EMBEDDING_PROVIDER:-local}"
+      LLM_HTTP_TIMEOUT: "${LLM_HTTP_TIMEOUT:-180}"
       LLM_API_KEY: "${LLM_API_KEY:-}"
-      LLM_BASE_URL: "${LLM_BASE_URL:-}"
+      LLM_BASE_URL: "${LLM_BASE_URL:-https://changellenge.up.railway.app/v1}"
+      LLM_FALLBACK_BASE_URL: "${LLM_FALLBACK_BASE_URL:-https://api.alfahack-gateway26.ru/v1}"
     depends_on:
-      postgres:
-        condition: service_healthy
+      db-migrate:
+        condition: service_completed_successfully
     volumes:
       - ./data/analytics:/app/data/analytics:ro
+      - ./ml/app:/app/app:ro
 
   company-seeder:
     build:
       context: ./backend
       dockerfile: Dockerfile
+    restart: "no"
     entrypoint: ["/app/seeder"]
     command: ["-data-dir", "/data"]
     environment:
@@ -76,30 +136,40 @@ services:
     volumes:
       - ./data:/data:ro
     depends_on:
-      postgres:
-        condition: service_healthy
+      db-migrate:
+        condition: service_completed_successfully
 
   backend:
     build:
       context: ./backend
       dockerfile: Dockerfile
     container_name: event_intel_backend
+    restart: unless-stopped
     environment:
       APP_ENV: development
       HTTP_ADDR: ":8080"
       DATABASE_URL: postgres://postgres:postgres@postgres:5432/event_intel?sslmode=disable
       ML_GRPC_ADDR: "ml:50052"
       COMPANY_GRPC_ADDR: ":50051"
+      # Один секрет на backend и auth-stub; в проде задавать обязательно!
+      JWT_SECRET: "${JWT_SECRET:-alpha-business-auth-stub-secret-for-local-testing}"
+      CORS_ALLOWED_ORIGINS: "${CORS_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}"
     ports:
       - "8080:8080"
       - "50051:50051"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8080/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
     depends_on:
-      postgres:
-        condition: service_healthy
+      db-migrate:
+        condition: service_completed_successfully
       company-seeder:
         condition: service_completed_successfully
       ml:
-        condition: service_started
+        condition: service_healthy
     command: >
       sh -c "
         /app/server
@@ -108,21 +178,34 @@ services:
   auth-stub:
     build:
       context: ./backend
+    restart: unless-stopped
     entrypoint: ["/app/auth-stub"]
     environment:
       DATABASE_URL: postgres://postgres:postgres@postgres:5432/event_intel?sslmode=disable
       AUTH_STUB_ADDR: ":8081"
       AUTH_STUB_SQLITE_PATH: /data/alpha-auth-stub.db
       MAIN_SERVICE_URL: http://localhost:8080
+      JWT_SECRET: "${JWT_SECRET:-alpha-business-auth-stub-secret-for-local-testing}"
     ports:
       - "8081:8081"
     volumes:
       - auth-stub-data:/data
     depends_on:
-      postgres:
-        condition: service_healthy
+      db-migrate:
+        condition: service_completed_successfully
       company-seeder:
         condition: service_completed_successfully
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: event_intel_frontend
+    restart: unless-stopped
+    volumes:
+      - ./frontend:/usr/share/nginx/html:ro
+    ports:
+      - "3000:80"
 
 volumes:
   app-db-data-auth-stub:

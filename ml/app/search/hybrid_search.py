@@ -11,7 +11,7 @@ import logging
 from typing import List, Dict, Any, Optional
 
 from ..ai.embedder import Embedder
-from ..database.connection import get_db_connection, get_all_in_memory_documents, load_sql
+from ..database.connection import connection_lease, get_all_in_memory_documents, load_sql
 
 logger = logging.getLogger("pipeline.search")
 
@@ -20,7 +20,7 @@ class HybridSearchEngine:
     """Многоканальный гибридный поисковый движок по единой таблице documents."""
 
     def __init__(self, db_conn=None, embedder: Optional[Embedder] = None):
-        self._conn = db_conn or get_db_connection()
+        self._conn = db_conn
         self.embedder = embedder or Embedder()
 
     def search(
@@ -33,9 +33,6 @@ class HybridSearchEngine:
         """
         Выполняет многоканальный гибридный поиск по единой таблице documents.
         """
-        if not self._conn:
-            return self._search_in_memory(company_profile, user_query, related_companies, top_k)
-
         synthetic_u = company_profile.get("synthetic_u", "")
         group_id = company_profile.get("group_id", "")
         main_okved = company_profile.get("main_okved_code", "")
@@ -66,27 +63,31 @@ class HybridSearchEngine:
 
         counterparties_list = related_ids if related_ids else ["__none__"]
 
-        try:
-            with self._conn.cursor() as cur:
-                cur.execute(sql, (
-                    query_vec_str, query_vec_str,
-                    main_okved, okved_prefix,
-                    main_okved, okved_prefix,
-                    main_okved, okved_prefix,
-                    counterparties_list,
-                    group_id or "__none__",
-                    query_text, query_text, query_text,
-                    top_k
-                ))
-                columns = [desc[0] for desc in cur.description]
-                rows = cur.fetchall()
-                results = [dict(zip(columns, row)) for row in rows]
-                return results
-        except Exception as e:
-            logger.error(f"Ошибка выполнения гибридного поиска: {e}")
-            if self._conn:
-                self._conn.rollback()
-            return self._search_in_memory(company_profile, user_query, related_companies, top_k)
+        group_id_val = group_id or "__none__"
+
+        with connection_lease(self._conn) as conn:
+            if conn is None:
+                return self._search_in_memory(company_profile, user_query, related_companies, top_k)
+
+            try:
+                with conn.cursor() as cur:
+                    cur.execute(sql, (
+                        query_vec_str, query_vec_str,
+                        main_okved, okved_prefix,
+                        main_okved, okved_prefix,
+                        main_okved, okved_prefix,
+                        counterparties_list, counterparties_list, group_id_val,
+                        counterparties_list, counterparties_list, group_id_val,
+                        query_text, query_text, query_text,
+                        top_k
+                    ))
+                    columns = [desc[0] for desc in cur.description]
+                    rows = cur.fetchall()
+                    return [dict(zip(columns, row)) for row in rows]
+            except Exception as e:
+                logger.error("Ошибка выполнения гибридного поиска: %s", e, exc_info=True)
+                conn.rollback()
+                return self._search_in_memory(company_profile, user_query, related_companies, top_k)
 
     def _search_in_memory(
         self,
@@ -132,9 +133,18 @@ class HybridSearchEngine:
             doc_copy["document_id"] = doc.get("id") or doc.get("document_id")
             doc_copy["vector_similarity"] = max(0.0, min(1.0, float(sim)))
             doc_copy["okved_score"] = 0.9 if company_prefix in " ".join(doc.get("okved_codes", [])) else 0.3
-            doc_copy["graph_score"] = 0.0
+            doc_okveds = set(doc.get("okved_codes", []))
+            related_okveds = set(company_profile.get("related_okveds", []))
+            has_graph_match = bool(doc_okveds & related_okveds) or any(
+                any(code.startswith(ro[:2]) for code in doc_okveds) for ro in related_okveds if len(ro) >= 2
+            )
+            doc_copy["graph_score"] = 0.85 if has_graph_match else 0.0
             doc_copy["fts_score"] = 0.5
-            doc_copy["rrf_score"] = doc_copy["vector_similarity"] * 0.5 + doc_copy["okved_score"] * 0.3
+            doc_copy["rrf_score"] = (
+                doc_copy["vector_similarity"] * 0.4 +
+                doc_copy["okved_score"] * 0.3 +
+                doc_copy["graph_score"] * 0.3
+            )
             results.append(doc_copy)
 
         results.sort(key=lambda d: d["vector_similarity"], reverse=True)
