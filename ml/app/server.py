@@ -63,14 +63,46 @@ def _cached_company_profile(company_id: str) -> Dict[str, Any]:
 
 
 def chat_max_tokens() -> int:
-    """Потолок длины ответа чата. Длина ответа напрямую определяет хвостовую
-    latency генерации: 2000 токенов можно было ждать ~60с, 1200 — заметно быстрее
-    без потери качества для диалоговых ответов."""
+    """Потолок длины ответа чата.
+    Для reasoning-моделей (Qwen-35B) reasoning_tokens (~2500) вычитаются
+    из общего бюджета токенов шлюза, поэтому потолок должен быть не менее 8192,
+    иначе ответ обрезается на полуслове."""
     try:
-        value = int(os.environ.get("CHAT_MAX_TOKENS", "") or 1200)
+        value = int(os.environ.get("CHAT_MAX_TOKENS", "") or 8192)
     except ValueError:
-        return 1200
-    return value if value >= 200 else 1200
+        return 8192
+    return value if value >= 1000 else 8192
+
+
+def _clean_chat_response(text: str) -> str:
+    import re
+    if not text:
+        return ""
+    cleaned = text.strip()
+
+    # 1. Strip XML-style thinking tags (including unclosed tags when token limit cuts it off)
+    cleaned = re.sub(r"(?is)<think>.*?(?:</think>|$)", "", cleaned).strip()
+    cleaned = re.sub(r"(?is)<thought>.*?(?:</thought>|$)", "", cleaned).strip()
+
+    # 2. If text starts with an explicit drafting block or English thoughts
+    # e.g. "*Wait,...*", "(Self-Correction...)", "Check constraints:", etc.,
+    # find the first line containing Russian text or a markdown header
+    if re.match(r"^\s*(?:\*Wait|[(\[]?(?:Self-Correction|Check constraints|Thinking process|Verification|Draft)|Structure:)", cleaned, re.IGNORECASE):
+        match = re.search(r"\n(?=(?:#{1,4}\s+|[\*\-]\s+|[0-9]+\.\s+|[А-ЯЁ]))(?=[^\n]*[А-ЯЁа-яё])", cleaned)
+        if match:
+            candidate = cleaned[match.start():].strip()
+            if len(candidate) > 50:
+                cleaned = candidate
+
+    # 3. Strip standalone preamble markers at the very top of the text (only from the start!)
+    cleaned = re.sub(r"^\s*\(Done\.?\)\s*\n?", "", cleaned, flags=re.IGNORECASE).strip()
+    cleaned = re.sub(r"^\s*\[Output matches.*?\][^\n]*\n?", "", cleaned, flags=re.IGNORECASE).strip()
+    cleaned = re.sub(r"^\s*Output generation\.?\s*\n?", "", cleaned, flags=re.IGNORECASE).strip()
+    cleaned = re.sub(r"^\s*I will generate it now\.?\s*\n?", "", cleaned, flags=re.IGNORECASE).strip()
+    cleaned = re.sub(r"^\s*Proceeds\.?\s*\n?", "", cleaned, flags=re.IGNORECASE).strip()
+    cleaned = re.sub(r"^\s*(?:Ответ|Финальный ответ):\s*\n?", "", cleaned, flags=re.IGNORECASE).strip()
+
+    return cleaned or text.strip()
 
 
 def _build_chat_messages(
@@ -99,9 +131,12 @@ def _build_chat_messages(
         f"Позиция Альфа-Банка: {_clip(insight.get('alfa_bank_position'), 600)}",
     ])
     system_prompt = (
-        "Ты — экспертный финансовый консультант и аналитик Альфа-Банка.\n"
-        "Отвечай на вопросы руководства корпоративного клиента четко, лаконично, "
-        "с опорой на финансовый профиль компании и продукты Альфа-Банка.\n\n"
+        "Ты — ведущий финансовый консультант и корпоративный аналитик Альфа-Банка.\n"
+        "Отвечай строго на русском языке в профессиональном тоне, используя структурированный Markdown "
+        "(заголовки, списки, сравнительные таблицы решений).\n"
+        "Твой ответ сразу читает руководство компании: сформулируй ясный, практичный и готовый ответ "
+        "с конкретными банковскими продуктами Альфа-Банка. "
+        "Категорически запрещено выводить черновики, промежуточные рассуждения, мета-комментарии или английский текст самопроверки.\n\n"
         f"КОНТЕКСТ КОМПАНИИ:\n{company_context}\n\n"
         "ИСХОДНЫЙ ИНСАЙТ:\n"
         f"{insight_context}"
@@ -158,15 +193,17 @@ def generate_insight_chat_reply(
         trimmed_history = list(history or [])[-8:]
 
         model_name = normalize_model_name(model_name)
+        chat_timeout = float(os.environ.get("CHAT_LLM_TIMEOUT", "120"))
         response_text = create_chat_completion(
             messages=messages,
             model=model_name,
             temperature=0.2,
             max_tokens=chat_max_tokens(),
-            timeout=25.0  # один гейтвей; максимум два гейтвея = ~50с, Go-таймаут чата 60с
+            timeout=chat_timeout
         )
         if not response_text:
             raise RuntimeError("LLM returned an empty chat response.")
+        response_text = _clean_chat_response(response_text)
     except Exception as e:
         logger.error(f"Chat query failed: {e}")
         raise ChatServiceUnavailable(f"LLM model '{model_name}' execution failed: {e}") from e
@@ -202,12 +239,13 @@ def generate_insight_chat_reply_stream(
         from .ai.gateway import create_chat_completion_stream, normalize_model_name
         messages = _build_chat_messages(company_id, insight_id, message, insight, history)
         model_name = normalize_model_name(model_name)
+        chat_timeout = float(os.environ.get("CHAT_LLM_TIMEOUT", "120"))
         yield from create_chat_completion_stream(
             messages=messages,
             model=model_name,
             temperature=0.2,
             max_tokens=chat_max_tokens(),
-            timeout=25.0  # гейтвей обязан начать стримить до этого порога
+            timeout=chat_timeout
         )
     except ChatServiceUnavailable:
         raise

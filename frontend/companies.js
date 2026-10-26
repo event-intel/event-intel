@@ -36,9 +36,11 @@ window.CompanyContext = (() => {
     return remember(await api.getById(id));
   }
   async function select(id) {
-    // Resolve details (stub id -> synthetic_u) before navigating to page 2.
+    // Resolve details (stub id -> synthetic_u) before navigating.
     const company = remember(await api.getById(id));
-    location.href = 'home.html?companyId=' + encodeURIComponent(company.id);
+    const page = document.body.dataset.page;
+    const target = (page === 'news') ? 'news.html' : 'home.html';
+    location.href = target + '?companyId=' + encodeURIComponent(company.id);
   }
   function preserveNavigation() {
     if (!current) return;

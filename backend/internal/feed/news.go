@@ -26,15 +26,17 @@ type Insight struct {
 	ModelUsed              string          `json:"model_used"`
 	AgentTraceID           string          `json:"agent_trace_id"`
 	IsVerified             bool            `json:"is_verified"`
+	IsOfficialAlfa         bool            `json:"is_official_alfa"`
 	UserFeedback           *string         `json:"user_feedback,omitempty"`
 	CreatedAt              time.Time       `json:"created_at"`
 }
 
 type InsightCard struct {
-	ID        uuid.UUID `json:"id"`
-	CompanyID string    `json:"company_id"`
-	Title     string    `json:"title"`
-	Summary   string    `json:"summary"`
+	ID             uuid.UUID `json:"id"`
+	CompanyID      string    `json:"company_id"`
+	Title          string    `json:"title"`
+	Summary        string    `json:"summary"`
+	IsOfficialAlfa bool      `json:"is_official_alfa"`
 }
 
 type Page struct {

@@ -79,6 +79,12 @@ func (s *Service) List(ctx context.Context, userID uuid.UUID, companyID, userQue
 
 	queryHash := hashQuery(userQuery)
 
+	if cursor.Offset > 0 {
+		if page, ok := s.cachedPage(ctx, companyID, userID, userQuery, queryHash, cursor.Offset, limit); ok && len(page.Items) > 0 {
+			return page, nil
+		}
+	}
+
 	response, err := s.ml.PersonalizedFeed(ctx, companyID, userQuery, int32(limit+1), int32(cursor.Offset))
 	if err != nil {
 		if page, ok := s.cachedPage(ctx, companyID, userID, userQuery, queryHash, cursor.Offset, limit); ok {
@@ -183,28 +189,34 @@ func (s *Service) persistGeneratedInsight(ctx context.Context, companyID string,
 	if eventFacts == "" {
 		return InsightCard{}, fmt.Errorf("personalized insight %q has no event_facts", generated.Id)
 	}
-	identity := strings.TrimSpace(generated.Id)
-	if identity == "" {
-		identity = strings.TrimSpace(generated.DocumentId)
+	var insightID uuid.UUID
+	if parsed, err := uuid.Parse(strings.TrimSpace(generated.Id)); err == nil {
+		insightID = parsed
+	} else {
+		docID := strings.TrimSpace(generated.DocumentId)
+		if docID == "" {
+			docID = strings.TrimSpace(generated.Id)
+		}
+		if docID == "" {
+			return InsightCard{}, fmt.Errorf("personalized insight %q has no stable identifier", generated.Title)
+		}
+		identity := companyID + ":" + docID
+		insightID = uuid.NewSHA1(uuid.NameSpaceDNS, []byte(identity))
 	}
-	if identity == "" {
-		return InsightCard{}, fmt.Errorf("personalized insight %q has no stable identifier", generated.Title)
-	}
-	insightID := uuid.NewSHA1(uuid.NameSpaceURL, []byte("event-intel:ml:"+companyID+":"+identity))
 	sources, err := json.Marshal(generated.SourcesGrounding)
-	if err != nil {
+	if err != nil || string(sources) == "null" {
 		sources = []byte("[]")
 	}
 	actions, err := json.Marshal(generated.RecommendedActions)
-	if err != nil {
+	if err != nil || string(actions) == "null" {
 		actions = []byte("[]")
 	}
 	offers, err := json.Marshal(generated.BankProductOffers)
-	if err != nil {
+	if err != nil || string(offers) == "null" {
 		offers = []byte("[]")
 	}
 	features, err := json.Marshal(generated.RankingFeatures)
-	if err != nil {
+	if err != nil || string(features) == "null" {
 		features = []byte("{}")
 	}
 
@@ -232,7 +244,14 @@ func (s *Service) persistGeneratedInsight(ctx context.Context, companyID string,
 		return InsightCard{}, fmt.Errorf("save ML insight %s: %w", insightID, err)
 	}
 	_ = s.repo.PruneToLimit(ctx, companyID, MaxInsightsPerCompany)
-	return InsightCard{ID: insightID, CompanyID: companyID, Title: insight.Title, Summary: insight.Summary}, nil
+	isOfficialAlfa := strings.Contains(strings.ToLower(string(sources)), "альфа") || strings.Contains(strings.ToLower(string(sources)), "alfa")
+	return InsightCard{
+		ID:             insightID,
+		CompanyID:      companyID,
+		Title:          insight.Title,
+		Summary:        insight.Summary,
+		IsOfficialAlfa: isOfficialAlfa,
+	}, nil
 }
 
 func (s *Service) Get(ctx context.Context, userID, insightID uuid.UUID) (Insight, error) {

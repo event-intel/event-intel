@@ -219,7 +219,7 @@ func (s *Service) streamAnswer(ctx context.Context, threadID uuid.UUID, insight 
 
 	answer := s.tryStream(ctx, threadID, insight, content, history, events)
 	if answer == "" {
-		generated, err := s.conversation.Generate(ctx, insight, threadID, content, history)
+		generated, err := s.conversation.Generate(ctx, insight, content, history)
 		if err != nil {
 			events <- StreamEvent{Err: err}
 			return

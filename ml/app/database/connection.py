@@ -74,6 +74,9 @@ def get_db_connection(dsn: Optional[str] = None):
         return None
 
 
+get_thread_connection = get_db_connection
+
+
 def _database_dsn() -> str:
     return os.environ.get(
         "DATABASE_URL",

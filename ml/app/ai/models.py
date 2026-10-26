@@ -11,12 +11,12 @@ class BankProductOffer(BaseModel):
     benefit: str = Field(..., description="Польза для клиента")
 
 class InsightResponse(BaseModel):
-    title: str
-    event_facts: str
-    relevance_reason: str
-    potential_risks: str
-    potential_opportunities: str
-    alfa_bank_position: str
+    title: str = Field(default="Бизнес-инсайт")
+    event_facts: str = Field(default="")
+    relevance_reason: str = Field(default="")
+    potential_risks: str = Field(default="")
+    potential_opportunities: str = Field(default="")
+    alfa_bank_position: str = Field(default="")
 
     # Строгая типизация для списков
     recommended_actions: List[str] = Field(default_factory=list)

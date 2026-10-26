@@ -90,13 +90,14 @@ func NewService(repo Repository, insights InsightProvider, access CompanyAccess,
 }
 
 func (s *Service) GetOrCreate(ctx context.Context, userID, insightID uuid.UUID) (Thread, bool, error) {
-	if _, err := s.insights.Get(ctx, userID, insightID); err != nil {
+	insight, err := s.insights.Get(ctx, userID, insightID)
+	if err != nil {
 		if errors.Is(err, feed.ErrNotFound) {
 			return Thread{}, false, ErrNotFound
 		}
 		return Thread{}, false, fmt.Errorf("authorize insight: %w", err)
 	}
-	thread, created, err := s.repo.GetOrCreateThread(ctx, uuid.New(), userID, insightID, s.now())
+	thread, created, err := s.repo.GetOrCreateThread(ctx, uuid.New(), userID, insight.ID, s.now())
 	if err != nil {
 		return Thread{}, false, fmt.Errorf("get or create thread: %w", err)
 	}
@@ -139,6 +140,14 @@ func (s *Service) AddMessage(ctx context.Context, userID, threadID uuid.UUID, co
 		return Exchange{}, err
 	}
 
+	count, err := s.repo.CountMessages(ctx, threadID)
+	if err != nil {
+		return Exchange{}, fmt.Errorf("count messages: %w", err)
+	}
+	if count >= MaxMessagesPerThread {
+		return Exchange{}, ErrMessageLimitReached
+	}
+
 	insight, err := s.insights.Get(ctx, userID, thread.InsightID)
 	if err != nil {
 		if errors.Is(err, feed.ErrNotFound) {
@@ -156,7 +165,7 @@ func (s *Service) AddMessage(ctx context.Context, userID, threadID uuid.UUID, co
 		return Exchange{}, fmt.Errorf("save user chat message to db: %w", err)
 	}
 
-	answer, err := s.conversation.Generate(ctx, insight, threadID, content, history)
+	answer, err := s.conversation.Generate(ctx, insight, content, history)
 	if err != nil {
 		return Exchange{}, fmt.Errorf("generate answer: %w", err)
 	}

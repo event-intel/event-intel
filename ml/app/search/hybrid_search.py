@@ -63,6 +63,8 @@ class HybridSearchEngine:
 
         counterparties_list = related_ids if related_ids else ["__none__"]
 
+        group_id_val = group_id or "__none__"
+
         with connection_lease(self._conn) as conn:
             if conn is None:
                 return self._search_in_memory(company_profile, user_query, related_companies, top_k)
@@ -74,8 +76,8 @@ class HybridSearchEngine:
                         main_okved, okved_prefix,
                         main_okved, okved_prefix,
                         main_okved, okved_prefix,
-                        counterparties_list,
-                        group_id or "__none__",
+                        counterparties_list, counterparties_list, group_id_val,
+                        counterparties_list, counterparties_list, group_id_val,
                         query_text, query_text, query_text,
                         top_k
                     ))
@@ -131,9 +133,18 @@ class HybridSearchEngine:
             doc_copy["document_id"] = doc.get("id") or doc.get("document_id")
             doc_copy["vector_similarity"] = max(0.0, min(1.0, float(sim)))
             doc_copy["okved_score"] = 0.9 if company_prefix in " ".join(doc.get("okved_codes", [])) else 0.3
-            doc_copy["graph_score"] = 0.0
+            doc_okveds = set(doc.get("okved_codes", []))
+            related_okveds = set(company_profile.get("related_okveds", []))
+            has_graph_match = bool(doc_okveds & related_okveds) or any(
+                any(code.startswith(ro[:2]) for code in doc_okveds) for ro in related_okveds if len(ro) >= 2
+            )
+            doc_copy["graph_score"] = 0.85 if has_graph_match else 0.0
             doc_copy["fts_score"] = 0.5
-            doc_copy["rrf_score"] = doc_copy["vector_similarity"] * 0.5 + doc_copy["okved_score"] * 0.3
+            doc_copy["rrf_score"] = (
+                doc_copy["vector_similarity"] * 0.4 +
+                doc_copy["okved_score"] * 0.3 +
+                doc_copy["graph_score"] * 0.3
+            )
             results.append(doc_copy)
 
         results.sort(key=lambda d: d["vector_similarity"], reverse=True)

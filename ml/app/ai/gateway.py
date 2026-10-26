@@ -61,16 +61,17 @@ def estimate_tokens(text: str) -> int:
     return max(1, len(text) // 3)
 
 def get_base_urls() -> List[str]:
-    configured = os.environ.get("LLM_BASE_URL")
+    configured = os.environ.get("LLM_BASE_URL", DEFAULT_PRIMARY_BASE_URL)
     configured_fallback = os.environ.get("LLM_FALLBACK_BASE_URL")
     urls = []
-    if configured:
-        urls.append(configured.rstrip("/"))
-    if configured_fallback and configured_fallback.rstrip("/") not in urls:
-        urls.append(configured_fallback.rstrip("/"))
-    for u in [DEFAULT_PRIMARY_BASE_URL, DEFAULT_FALLBACK_BASE_URL]:
-        if u not in urls:
-            urls.append(u)
+    if configured and configured.strip():
+        urls.append(configured.strip().rstrip("/"))
+    if configured_fallback and configured_fallback.strip():
+        fb = configured_fallback.strip().rstrip("/")
+        if fb not in urls and "alfahack-gateway26.ru" not in fb:
+            urls.append(fb)
+    if not urls:
+        urls.append(DEFAULT_PRIMARY_BASE_URL)
     return urls
 
 
@@ -90,7 +91,7 @@ def create_chat_completion(
     temperature: float = 0.2,
     response_format: Optional[Dict[str, str]] = None,
     max_tokens: Optional[int] = 8192,
-    timeout: float = 90.0
+    timeout: Optional[float] = None
 ) -> str:
     """
     Executes chat completion with automatic fallback across configured gateway URLs.
@@ -98,6 +99,11 @@ def create_chat_completion(
     api_key = get_api_key()
     if not api_key:
         raise RuntimeError("LLM_API_KEY is not configured.")
+
+    try:
+        req_timeout = float(timeout) if timeout is not None else float(os.environ.get("LLM_HTTP_TIMEOUT", "180"))
+    except (ValueError, TypeError):
+        req_timeout = 180.0
 
     model_name = normalize_model_name(model or os.environ.get("LLM_MODEL", DEFAULT_MODEL))
     base_urls = get_base_urls()
@@ -116,7 +122,7 @@ def create_chat_completion(
             if max_tokens:
                 kwargs["max_tokens"] = max_tokens
             # Per-request timeout перекрывает дефолт клиента (клиенты кешируются).
-            kwargs["timeout"] = timeout
+            kwargs["timeout"] = req_timeout
 
             response = client.chat.completions.create(**kwargs)
             choice = response.choices[0]
@@ -146,7 +152,7 @@ def create_chat_completion_stream(
     model: Optional[str] = None,
     temperature: float = 0.2,
     max_tokens: Optional[int] = None,
-    timeout: float = 60.0
+    timeout: Optional[float] = None
 ) -> Iterator[str]:
     """
     Потоковая генерация (SSE у гейтвея): отдаёт дельты текста по мере прихода.
@@ -158,6 +164,11 @@ def create_chat_completion_stream(
     api_key = get_api_key()
     if not api_key:
         raise RuntimeError("LLM_API_KEY is not configured.")
+
+    try:
+        req_timeout = float(timeout) if timeout is not None else float(os.environ.get("LLM_HTTP_TIMEOUT", "180"))
+    except (ValueError, TypeError):
+        req_timeout = 180.0
 
     model_name = normalize_model_name(model or os.environ.get("LLM_MODEL", DEFAULT_MODEL))
     base_urls = get_base_urls()
@@ -172,7 +183,7 @@ def create_chat_completion_stream(
                 "messages": messages,
                 "temperature": temperature,
                 "stream": True,
-                "timeout": timeout,
+                "timeout": req_timeout,
             }
             if max_tokens:
                 kwargs["max_tokens"] = max_tokens

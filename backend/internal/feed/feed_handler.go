@@ -2,6 +2,7 @@ package feed
 
 import (
 	"errors"
+	"log"
 	"net/http"
 	"strconv"
 
@@ -75,6 +76,7 @@ func handleResult(w http.ResponseWriter, result any, err error) {
 	case errors.Is(err, ErrInvalidInput):
 		httpapi.WriteError(w, http.StatusBadRequest, "invalid_input", "Pagination parameters are invalid")
 	case err != nil:
+		log.Printf("feed handler error: %v", err)
 		if !httpapi.WriteGRPCError(w, err) {
 			httpapi.WriteError(w, http.StatusInternalServerError, "internal_error", "An internal error occurred")
 		}

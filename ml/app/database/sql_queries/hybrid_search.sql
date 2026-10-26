@@ -38,12 +38,46 @@ okved_candidates AS (
 graph_candidates AS (
     SELECT
         d.id,
-        1.0 AS graph_score,
+        CASE
+            WHEN d.entities->'companies' ?| %s::text[] THEN 1.0
+            WHEN EXISTS (
+                SELECT 1 FROM companies rel
+                WHERE rel.synthetic_u = ANY(%s::text[])
+                  AND (
+                      rel.main_okved_code = ANY(d.okved_codes)
+                      OR EXISTS (SELECT 1 FROM unnest(d.okved_codes) code WHERE rel.main_okved_code LIKE code || '%%' OR code LIKE split_part(rel.main_okved_code, '.', 1) || '%%')
+                  )
+            ) THEN 0.85
+            WHEN EXISTS (
+                SELECT 1 FROM companies g_comp
+                WHERE g_comp.group_id = %s AND g_comp.group_id <> '' AND g_comp.group_id <> '__none__'
+                  AND (
+                      g_comp.main_okved_code = ANY(d.okved_codes)
+                      OR EXISTS (SELECT 1 FROM unnest(d.okved_codes) code WHERE g_comp.main_okved_code LIKE code || '%%' OR code LIKE split_part(g_comp.main_okved_code, '.', 1) || '%%')
+                  )
+            ) THEN 0.80
+            ELSE 0.5
+        END AS graph_score,
         ROW_NUMBER() OVER (ORDER BY d.published_at DESC) AS rank_graph
     FROM documents d
     WHERE
         d.entities->'companies' ?| %s::text[]
-        OR d.summary ILIKE '%%' || %s || '%%'
+        OR EXISTS (
+            SELECT 1 FROM companies rel
+            WHERE rel.synthetic_u = ANY(%s::text[])
+              AND (
+                  rel.main_okved_code = ANY(d.okved_codes)
+                  OR EXISTS (SELECT 1 FROM unnest(d.okved_codes) code WHERE rel.main_okved_code LIKE code || '%%' OR code LIKE split_part(rel.main_okved_code, '.', 1) || '%%')
+              )
+        )
+        OR EXISTS (
+            SELECT 1 FROM companies g_comp
+            WHERE g_comp.group_id = %s AND g_comp.group_id <> '' AND g_comp.group_id <> '__none__'
+              AND (
+                  g_comp.main_okved_code = ANY(d.okved_codes)
+                  OR EXISTS (SELECT 1 FROM unnest(d.okved_codes) code WHERE g_comp.main_okved_code LIKE code || '%%' OR code LIKE split_part(g_comp.main_okved_code, '.', 1) || '%%')
+              )
+        )
     LIMIT 50
 ),
 -- 4. Канал полнотекстового поиска (BM25 / tsvector)

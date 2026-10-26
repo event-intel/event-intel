@@ -161,19 +161,22 @@ class ETLPipeline:
         docs = self.fetcher.fetch_from_directory(dir_path, default_source_type=default_source_type)
         results = []
         for doc in docs:
-            res = self.process_and_store_document(
-                document_id=doc["document_id"],
-                title=doc["title"],
-                raw_text=doc["raw_text"],
-                source_url=doc["source_url"],
-                source_type=doc["source_type"],
-                source_name=doc["source_name"],
-                file_type=doc["file_type"],
-                published_at=doc.get("published_at"),
-                db_conn=db_conn
-            )
-            if res:
-                results.append(res)
+            try:
+                res = self.process_and_store_document(
+                    document_id=doc["document_id"],
+                    title=doc["title"],
+                    raw_text=doc["raw_text"],
+                    source_url=doc["source_url"],
+                    source_type=doc["source_type"],
+                    source_name=doc["source_name"],
+                    file_type=doc["file_type"],
+                    published_at=doc.get("published_at"),
+                    db_conn=db_conn
+                )
+                if res:
+                    results.append(res)
+            except Exception as e:
+                logger.error("Failed to process document %s (%s): %s", doc.get("document_id"), doc.get("title"), e)
         return results
 
     def load_analytics_from_directory(self, dir_path: str = "data/analytics", db_conn=None) -> Dict[str, Any]:

@@ -57,24 +57,30 @@ class FeatureRanker:
             f_okved = 0.40
 
         # 3. Графовая экспозиция контрагентов и группы компаний
-        f_counterparty = 0.0
+        f_counterparty = float(document.get("graph_score", 0.0))
+        doc_okveds = document.get("okved_codes") or []
+        related_okveds = company.get("related_okveds") or []
+
+        # а) Пересечение по отраслям компаний графа связей (контрагенты и группа)
+        if any(code in doc_okveds for code in related_okveds):
+            f_counterparty = max(f_counterparty, 0.90)
+        elif any(any(code.startswith(ro[:2]) for code in doc_okveds) for ro in related_okveds if len(ro) >= 2):
+            f_counterparty = max(f_counterparty, 0.75)
+
+        # б) Упоминание связанных отраслевых наименований в тексте
+        doc_text = (document.get("title", "") + " " + document.get("summary", "") + " " + (document.get("raw_text") or "")).lower()
+        related_names = [n.lower() for n in company.get("related_names", []) if len(n) > 3]
+        if any(name in doc_text for name in related_names):
+            f_counterparty = max(f_counterparty, 0.95)
+
+        # в) Совпадение по контрагентам в сущностях
         entities = document.get("entities") or {}
         doc_companies = [c.lower() for c in entities.get("companies", [])]
-        doc_text = (document.get("raw_text") or "").lower()
+        top_counterparties = [str(cp).lower() for cp in (company.get("top_counterparty_ids") or [])]
+        if any(cp in doc_companies for cp in top_counterparties):
+            f_counterparty = 1.0
 
-        # Проверка связей по группе компаний
-        group_id = (company.get("group_id") or "").lower()
-        if group_id and (group_id in doc_text or group_id in doc_companies):
-            f_counterparty += 0.8
-
-        # Проверка упоминания топовых контрагентов
-        top_counterparties = company.get("top_counterparty_ids") or []
-        matched_counterparties = [
-            cp for cp in top_counterparties
-            if cp.lower() in doc_text or cp.lower() in doc_companies
-        ]
-        if matched_counterparties:
-            f_counterparty = min(1.0, f_counterparty + 0.6 + 0.1 * len(matched_counterparties))
+        f_counterparty = min(1.0, max(0.0, f_counterparty))
 
         # 4. Чувствительность банковских продуктов клиента (Product Sensitivity Matrix)
         f_product = 0.0

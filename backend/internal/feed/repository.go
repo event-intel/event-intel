@@ -23,8 +23,10 @@ func (r *PostgresRepository) Get(ctx context.Context, insightID uuid.UUID) (Insi
 		       i.relevance_reason, i.potential_risks, i.potential_opportunities, i.alfa_bank_position,
 		       i.recommended_actions, i.bank_product_offers, i.sources_grounding,
 		       i.relevance_score, i.ranking_features, i.model_used, i.agent_trace_id, i.is_verified, i.user_feedback,
-		       i.created_at
+		       i.created_at,
+		       COALESCE((d.source_type = 'bank_analytics' OR d.source_name ILIKE '%альфа%' OR i.sources_grounding::text ILIKE '%альфа%'), false) AS is_official_alfa
 		FROM insights i
+		LEFT JOIN documents d ON i.document_id = d.id
 		WHERE i.id = $1`
 
 	var insight Insight
@@ -33,9 +35,27 @@ func (r *PostgresRepository) Get(ctx context.Context, insightID uuid.UUID) (Insi
 		&insight.RelevanceReason, &insight.PotentialRisks, &insight.PotentialOpportunities, &insight.AlfaBankPosition,
 		&insight.RecommendedActions, &insight.BankProductOffers, &insight.SourcesGrounding,
 		&insight.RelevanceScore, &insight.RankingFeatures, &insight.ModelUsed, &insight.AgentTraceID, &insight.IsVerified, &insight.UserFeedback,
-		&insight.CreatedAt,
+		&insight.CreatedAt, &insight.IsOfficialAlfa,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
+		// Fallback for legacy UUIDs generated in earlier versions
+		rows, qerr := r.pool.Query(ctx, `SELECT id, company_id, document_id FROM insights`)
+		if qerr == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var realID uuid.UUID
+				var compID, docID string
+				if scanErr := rows.Scan(&realID, &compID, &docID); scanErr == nil {
+					leg1 := uuid.NewSHA1(uuid.NameSpaceURL, []byte("event-intel:ml:"+compID+":"+docID))
+					leg2 := uuid.NewSHA1(uuid.NameSpaceURL, []byte("event-intel:insight:"+compID+":"+docID))
+					leg3 := uuid.NewSHA1(uuid.NameSpaceURL, []byte("event-intel:ml:"+compID+":"+realID.String()))
+					if leg1 == insightID || leg2 == insightID || leg3 == insightID {
+						rows.Close()
+						return r.Get(ctx, realID)
+					}
+				}
+			}
+		}
 		return Insight{}, ErrNotFound
 	}
 	return insight, err
@@ -55,9 +75,7 @@ func (r *PostgresRepository) Upsert(ctx context.Context, insight Insight) error 
 			$11::jsonb, $12::jsonb, $13::jsonb,
 			$14, $15::jsonb, $16, $17, $18, $19
 		)
-		ON CONFLICT (id) DO UPDATE SET
-			company_id = EXCLUDED.company_id,
-			document_id = EXCLUDED.document_id,
+		ON CONFLICT (company_id, document_id) DO UPDATE SET
 			title = EXCLUDED.title,
 			event_facts = EXCLUDED.event_facts,
 			summary = EXCLUDED.summary,
@@ -142,10 +160,12 @@ func (r *PostgresRepository) PruneToLimit(ctx context.Context, companyID string,
 
 func (r *PostgresRepository) ListByCompany(ctx context.Context, companyID string, offset, limit int) ([]InsightCard, bool, error) {
 	query := `
-		SELECT id, company_id, title, summary
-		FROM insights
-		WHERE company_id = $1
-		ORDER BY created_at DESC, id DESC
+		SELECT i.id, i.company_id, i.title, i.summary,
+		       COALESCE((d.source_type = 'bank_analytics' OR d.source_name ILIKE '%альфа%' OR i.sources_grounding::text ILIKE '%альфа%'), false) AS is_official_alfa
+		FROM insights i
+		LEFT JOIN documents d ON i.document_id = d.id
+		WHERE i.company_id = $1
+		ORDER BY i.created_at DESC, i.id DESC
 		OFFSET $2 LIMIT $3`
 	rows, err := r.pool.Query(ctx, query, companyID, offset, limit+1)
 	if err != nil {
@@ -156,7 +176,7 @@ func (r *PostgresRepository) ListByCompany(ctx context.Context, companyID string
 	var cards []InsightCard
 	for rows.Next() {
 		var card InsightCard
-		if err := rows.Scan(&card.ID, &card.CompanyID, &card.Title, &card.Summary); err != nil {
+		if err := rows.Scan(&card.ID, &card.CompanyID, &card.Title, &card.Summary, &card.IsOfficialAlfa); err != nil {
 			return nil, false, err
 		}
 		cards = append(cards, card)
@@ -185,9 +205,11 @@ func (r *PostgresRepository) PersistPersonalizedCache(ctx context.Context, compa
 
 func (r *PostgresRepository) ListPersonalized(ctx context.Context, companyID string, userID uuid.UUID, queryHash string, offset, limit int) ([]InsightCard, bool, error) {
 	query := `
-		SELECT i.id, i.company_id, i.title, i.summary
+		SELECT i.id, i.company_id, i.title, i.summary,
+		       COALESCE((d.source_type = 'bank_analytics' OR d.source_name ILIKE '%альфа%' OR i.sources_grounding::text ILIKE '%альфа%'), false) AS is_official_alfa
 		FROM insights i
 		INNER JOIN personalized_insight_cache pc ON i.id = pc.insight_id
+		LEFT JOIN documents d ON i.document_id = d.id
 		WHERE pc.company_id = $1 
 		  AND pc.user_id = $2 
 		  AND pc.query_hash = $3
@@ -203,7 +225,7 @@ func (r *PostgresRepository) ListPersonalized(ctx context.Context, companyID str
 	var cards []InsightCard
 	for rows.Next() {
 		var card InsightCard
-		if err := rows.Scan(&card.ID, &card.CompanyID, &card.Title, &card.Summary); err != nil {
+		if err := rows.Scan(&card.ID, &card.CompanyID, &card.Title, &card.Summary, &card.IsOfficialAlfa); err != nil {
 			return nil, false, err
 		}
 		cards = append(cards, card)

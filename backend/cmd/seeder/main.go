@@ -18,9 +18,9 @@ import (
 )
 
 const (
-	companyLimit = 2000
-	linkLimit    = 2000
-	paymentLimit = 3000
+	companyLimit = 5000
+	linkLimit    = 50000
+	paymentLimit = 10000
 )
 
 func main() {
@@ -206,7 +206,7 @@ func seedPersonLinks(ctx context.Context, pool *pgxpool.Pool, path string, compa
 	defer file.Close()
 
 	count := 0
-	for read := 0; read < linkLimit; {
+	for line := 0; line < linkLimit; line++ {
 		record, err := reader.Read()
 		if err == io.EOF {
 			break
@@ -214,7 +214,6 @@ func seedPersonLinks(ctx context.Context, pool *pgxpool.Pool, path string, compa
 		if err != nil {
 			return count, fmt.Errorf("read person-link row: %w", err)
 		}
-		read++
 		if len(record) < 4 {
 			continue
 		}
@@ -239,7 +238,7 @@ func seedTransactions(ctx context.Context, pool *pgxpool.Pool, path string, comp
 	defer file.Close()
 
 	count := 0
-	for read := 0; read < paymentLimit; {
+	for line := 0; line < 200000 && count < paymentLimit; line++ {
 		record, err := reader.Read()
 		if err == io.EOF {
 			break
@@ -247,7 +246,6 @@ func seedTransactions(ctx context.Context, pool *pgxpool.Pool, path string, comp
 		if err != nil {
 			return count, fmt.Errorf("read transaction row: %w", err)
 		}
-		read++
 		if len(record) < 4 {
 			continue
 		}

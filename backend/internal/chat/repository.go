@@ -3,7 +3,6 @@ package chat
 import (
 	"context"
 	"errors"
-	"log/slog"
 	"time"
 
 	"github.com/google/uuid"
@@ -104,36 +103,8 @@ func (r *PostgresRepository) SaveMessage(ctx context.Context, msg Message) error
 	return err
 }
 
-func (l *postgresThreadMessageLease) Release() {
-	unlockCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-
-	var unlocked bool
-	err := l.conn.QueryRow(unlockCtx, `
-		SELECT pg_advisory_unlock(hashtextextended($1::text, 0))`,
-		l.threadID.String(),
-	).Scan(&unlocked)
-	if err == nil && unlocked {
-		l.conn.Release()
-		return
-	}
-
-	if err != nil {
-		slog.Error("could not release chat thread advisory lock; closing its connection",
-			"thread_id", l.threadID, "error", err)
-	} else {
-		slog.Error("chat thread advisory lock was not held during release",
-			"thread_id", l.threadID)
-	}
-	discardThreadLockConnection(l.conn, l.threadID, err)
-}
-
-func discardThreadLockConnection(conn *pgxpool.Conn, threadID uuid.UUID, cause error) {
-	closeCtx, closeCancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer closeCancel()
-	rawConn := conn.Hijack()
-	if closeErr := rawConn.Close(closeCtx); closeErr != nil {
-		slog.Error("could not close connection holding chat thread advisory lock",
-			"thread_id", threadID, "cause", cause, "error", closeErr)
-	}
+func (r *PostgresRepository) CountMessages(ctx context.Context, threadID uuid.UUID) (int, error) {
+	var count int
+	err := r.pool.QueryRow(ctx, `SELECT COUNT(*) FROM chat_messages WHERE thread_id = $1`, threadID).Scan(&count)
+	return count, err
 }

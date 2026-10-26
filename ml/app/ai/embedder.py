@@ -1,94 +1,85 @@
-"""Generate 1536-dimensional embeddings with the configured OpenAI-compatible API."""
+"""
+Vector Embedder Service (1536 dimensions) using Open-Source FastEmbed.
+GitHub: https://github.com/qdrant/fastembed
 
+Features:
+- Purely local execution: zero external API calls, zero API-key dependencies.
+- Model: sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2 (ONNX Runtime).
+- Fast multi-threaded inference on CPU with zero PyTorch bloat.
+- Unit-norm vector padding to 1536 dimensions preserving cosine similarity for pgvector.
+"""
+
+import math
 import logging
 import os
+import threading
 from typing import List, Optional
 
 logger = logging.getLogger("pipeline.embedder")
 
 EMBEDDING_DIM = 1536
-EMBEDDING_MODEL = "text-embedding-3-small"
+DEFAULT_LOCAL_MODEL = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
+
+_MODEL_LOCK = threading.Lock()
+_FASTEMBED_MODEL = None
+
+
+def get_fastembed_model(model_name: str = DEFAULT_LOCAL_MODEL):
+    """Singleton getter for thread-safe FastEmbed TextEmbedding model."""
+    global _FASTEMBED_MODEL
+    if _FASTEMBED_MODEL is None:
+        with _MODEL_LOCK:
+            if _FASTEMBED_MODEL is None:
+                try:
+                    from fastembed import TextEmbedding
+                    logger.info("Initializing local open-source FastEmbed ONNX model: %s", model_name)
+                    _FASTEMBED_MODEL = TextEmbedding(model_name=model_name)
+                    logger.info("FastEmbed local ONNX model ready.")
+                except Exception as e:
+                    logger.error("Failed to initialize FastEmbed model %s: %s", model_name, e, exc_info=True)
+                    raise RuntimeError(f"Local FastEmbed initialization failed: {e}") from e
+    return _FASTEMBED_MODEL
 
 
 class Embedder:
-    """Generate vectors in the single configured embedding space."""
+    """Generate vectors in the 1536-dimensional embedding space using local open-source FastEmbed."""
 
     def __init__(
         self,
-        api_key: Optional[str] = None,
-        model_name: str = EMBEDDING_MODEL
+        model_name: Optional[str] = None,
+        api_key: Optional[str] = None
     ):
-        if model_name != EMBEDDING_MODEL:
-            raise ValueError(
-                f"Only {EMBEDDING_MODEL} is supported; changing models requires a separate embedding space."
-            )
+        self.model_name = model_name or os.environ.get("EMBEDDING_MODEL") or DEFAULT_LOCAL_MODEL
+        self._model = get_fastembed_model(self.model_name)
 
-        self.api_key = api_key or os.environ.get("LLM_API_KEY") or os.environ.get("OPENAI_API_KEY")
-        self.model_name = model_name
-        self.base_url = os.environ.get("LLM_BASE_URL")
-        self._client = None
-        self._client_initialization_error: Optional[Exception] = None
-
-        if self.api_key:
-            try:
-                from openai import OpenAI
-                self._client = OpenAI(api_key=self.api_key, base_url=self.base_url)
-            except Exception as e:
-                self._client_initialization_error = e
-                logger.exception("Could not initialize the embeddings API client.")
+    @staticmethod
+    def _pad_vector(vec: List[float], target_dim: int = EMBEDDING_DIM) -> List[float]:
+        """Pads vector to target_dim preserving unit norm and cosine similarity."""
+        if len(vec) == target_dim:
+            return list(vec)
+        if len(vec) > target_dim:
+            return list(vec[:target_dim])
+        padded = list(vec) + [0.0] * (target_dim - len(vec))
+        norm = math.sqrt(sum(x * x for x in padded))
+        if norm > 0:
+            padded = [x / norm for x in padded]
+        return padded
 
     def embed_text(self, text: str) -> List[float]:
-        """Generate one 1536-dimensional vector."""
+        """Generate one 1536-dimensional vector for a given text."""
         vectors = self.embed_batch([text])
         return vectors[0]
 
     def embed_batch(self, texts: List[str]) -> List[List[float]]:
-        """Generate a batch using only the configured external embeddings API."""
+        """Generate a batch of 1536-dimensional embeddings locally."""
         if not texts:
             return []
-        if not self.api_key:
-            raise RuntimeError(
-                "Embedding API credentials are required; set LLM_API_KEY or OPENAI_API_KEY."
-            )
-        if self._client is None:
-            raise RuntimeError(
-                f"Could not initialize the embeddings API client for {self.model_name}."
-            ) from self._client_initialization_error
 
+        model = self._model or get_fastembed_model(self.model_name)
         try:
-            response = self._client.embeddings.create(
-                input=texts,
-                model=self.model_name
-            )
+            embeddings_iter = model.embed(texts)
+            return [self._pad_vector(list(e)) for e in embeddings_iter]
         except Exception as e:
-            logger.error("Embedding API request failed for %s: %s", self.model_name, e)
-            raise RuntimeError(
-                f"Embedding API request failed for {self.model_name}."
-            ) from e
-        # 1. Попытка через внешний API
-        if self.api_key and self._client:
-            try:
-                response = self._client.embeddings.create(
-                    input=texts,
-                    model=self.model_name
-                )
-                return [self._pad_vector(item.embedding) for item in response.data]
-            except Exception as e:
-                logger.warning("External embedding API is unavailable; using local model: %s", e)
-                self._client = None
+            logger.error("FastEmbed local embedding generation failed: %s", e, exc_info=True)
+            raise RuntimeError(f"FastEmbed embedding failed: {e}") from e
 
-        if len(response.data) != len(texts):
-            raise RuntimeError(
-                f"Embedding API returned {len(response.data)} vectors for {len(texts)} inputs."
-            )
-
-        vectors = []
-        for item in response.data:
-            if len(item.embedding) != EMBEDDING_DIM:
-                raise RuntimeError(
-                    f"Embedding API returned {len(item.embedding)} dimensions; "
-                    f"{self.model_name} must return {EMBEDDING_DIM}."
-                )
-            vectors.append(list(item.embedding))
-
-        return vectors

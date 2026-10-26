@@ -19,7 +19,7 @@ from ..search.hybrid_search import HybridSearchEngine
 from ..search.reranker import FeatureRanker
 from ..search.bank_retriever import BankAnalyticsRetriever
 from .context import ClientContextExtractor
-from ..database.connection import get_thread_connection, get_all_in_memory_documents, load_sql
+from ..database.connection import connection_lease, get_db_connection, get_all_in_memory_documents, load_sql
 
 logger = logging.getLogger("pipeline.agent_generator")
 
@@ -30,7 +30,7 @@ DEFAULT_MAX_TOP_N_INSIGHTS = 5
 # Бюджет всего запроса ленты на стороне ML (сек). Документы, не успевшие
 # сгенерироваться до дедлайна, пропускаются: лучше вернуть 3 из 5 инсайтов
 # вовремя, чем все 5 — но после таймаута Go (504, лента вообще не показывается).
-DEFAULT_FEED_BUDGET_SECONDS = 70.0
+DEFAULT_FEED_BUDGET_SECONDS = 240.0
 
 
 def feed_budget_seconds() -> float:
@@ -82,12 +82,8 @@ class PersonalizedInsightPipeline:
         self.reasoner = InsightReasoner()
 
     def get_connection(self):
-        # Строго thread-local: экземпляр пайплайна один (создан в server.py /
-        # grpc_server.py), а вызовы приходят из разных потоков gRPC-пула.
-        # Разделяемый self._conn вызывал гонки транзакций между воркерами.
-        conn = get_thread_connection()
+        conn = get_db_connection()
         if conn is not None and conn is not self._conn:
-            # Только для обратной совместимости отладочных обращений к self._conn.
             self._conn = conn
         return conn
 
@@ -173,6 +169,116 @@ class PersonalizedInsightPipeline:
             logger.error("Не удалось записать трассировку: %s", e, exc_info=True)
             raise TracePersistenceError("Execution trace could not be saved.") from e
 
+    def _load_cached_insight_for_doc(self, company_id: str, document_id: str) -> Optional[Dict[str, Any]]:
+        try:
+            with connection_lease(self._conn) as conn:
+                if conn is None:
+                    return None
+                with conn.cursor() as cur:
+                    cur.execute("""
+                        SELECT id, company_id, document_id, title, event_facts, summary,
+                               relevance_reason, potential_risks, potential_opportunities,
+                               alfa_bank_position, recommended_actions, bank_product_offers,
+                               sources_grounding, relevance_score, ranking_features,
+                               model_used, agent_trace_id, is_verified
+                        FROM insights
+                        WHERE company_id = %s AND document_id = %s
+                        LIMIT 1
+                    """, (company_id, document_id))
+                    row = cur.fetchone()
+                    if not row:
+                        return None
+                    return {
+                        "id": str(row[0]),
+                        "company_id": row[1],
+                        "document_id": row[2],
+                        "title": row[3],
+                        "event_facts": row[4],
+                        "summary": row[5],
+                        "relevance_reason": row[6],
+                        "potential_risks": row[7],
+                        "potential_opportunities": row[8],
+                        "alfa_bank_position": row[9],
+                        "recommended_actions": row[10] if isinstance(row[10], list) else (json.loads(row[10]) if isinstance(row[10], str) else []),
+                        "bank_product_offers": row[11] if isinstance(row[11], list) else (json.loads(row[11]) if isinstance(row[11], str) else []),
+                        "sources_grounding": row[12] if isinstance(row[12], list) else (json.loads(row[12]) if isinstance(row[12], str) else []),
+                        "relevance_score": float(row[13]) if row[13] is not None else 0.0,
+                        "ranking_features": row[14] if isinstance(row[14], dict) else (json.loads(row[14]) if isinstance(row[14], str) else {}),
+                        "model_used": row[15],
+                        "trace_id": str(row[16]) if row[16] else "",
+                        "is_verified": bool(row[17]),
+                        "messages": []
+                    }
+        except Exception as e:
+            logger.warning("Error checking cached insight for doc %s: %s", document_id, e)
+            return None
+
+    def _save_single_insight(self, company_id: str, insight: Dict[str, Any], trace_id: str, model_used: str = "alfa-agent") -> None:
+        try:
+            # Детерминированный ID для инсайта
+            insight_uuid = insight.get("id") or make_insight_id(company_id, insight["document_id"])
+
+            with connection_lease(self._conn) as conn:
+                if conn is None:
+                    return
+                with conn.cursor() as cur:
+                    cur.execute("""
+                        INSERT INTO insights (
+                            id, company_id, document_id, title, event_facts, summary,
+                            relevance_reason, potential_risks, potential_opportunities,
+                            alfa_bank_position, recommended_actions, bank_product_offers,
+                            sources_grounding, relevance_score, ranking_features,
+                            model_used, agent_trace_id, is_verified
+                        )
+                        VALUES (
+                            %s, %s, %s, %s, %s, %s,
+                            %s, %s, %s,
+                            %s, %s::jsonb, %s::jsonb,
+                            %s::jsonb, %s, %s::jsonb,
+                            %s, %s, %s
+                        )
+                        ON CONFLICT (company_id, document_id) DO UPDATE SET
+                            title = EXCLUDED.title,
+                            event_facts = EXCLUDED.event_facts,
+                            summary = EXCLUDED.summary,
+                            relevance_reason = EXCLUDED.relevance_reason,
+                            potential_risks = EXCLUDED.potential_risks,
+                            potential_opportunities = EXCLUDED.potential_opportunities,
+                            alfa_bank_position = EXCLUDED.alfa_bank_position,
+                            recommended_actions = EXCLUDED.recommended_actions,
+                            bank_product_offers = EXCLUDED.bank_product_offers,
+                            sources_grounding = EXCLUDED.sources_grounding,
+                            relevance_score = EXCLUDED.relevance_score,
+                            ranking_features = EXCLUDED.ranking_features,
+                            model_used = EXCLUDED.model_used,
+                            agent_trace_id = EXCLUDED.agent_trace_id,
+                            is_verified = EXCLUDED.is_verified
+                    """, (
+                        insight_uuid,
+                        company_id,
+                        insight["document_id"],
+                        insight.get("title", "Бизнес-инсайт"),
+                        insight.get("event_facts", "") or insight.get("summary", "Факты"),
+                        insight.get("summary", "") or insight.get("event_facts", ""),
+                        insight.get("relevance_reason", ""),
+                        insight.get("potential_risks", ""),
+                        insight.get("potential_opportunities", ""),
+                        insight.get("alfa_bank_position", ""),
+                        json.dumps(insight.get("recommended_actions", []), ensure_ascii=False),
+                        json.dumps(insight.get("bank_product_offers", []), ensure_ascii=False),
+                        json.dumps(insight.get("sources_grounding", []), ensure_ascii=False),
+                        insight.get("relevance_score", 0.0),
+                        json.dumps(insight.get("ranking_features", {}), ensure_ascii=False),
+                        model_used,
+                        trace_id or "",
+                        True
+                    ))
+                conn.commit()
+                insight["id"] = insight_uuid
+                logger.info("Persisted insight %s (doc %s) to PostgreSQL", insight_uuid, insight["document_id"])
+        except Exception as e:
+            logger.warning("Error saving single insight %s: %s", insight.get("id"), e)
+
     def save_insight_to_db(
         self,
         company_id: str,
@@ -183,7 +289,7 @@ class PersonalizedInsightPipeline:
         model_used: str,
         agent_trace_id: str
     ) -> str:
-        """ML не сохраняет инсайты в свою БД, они возвращаются по gRPC и персистятся в Backend DB."""
+        self._save_single_insight(company_id, insight_data, agent_trace_id, model_used)
         return str(uuid.uuid4())
 
     def run_personalized_feed_generation(
@@ -225,6 +331,23 @@ class PersonalizedInsightPipeline:
             raise CompanyNotFoundError(f"Компания {company_id} не найдена.")
 
         related_companies = self.company_client.get_related_companies(company_id)
+        company["related_companies"] = related_companies
+        all_rel_ids = related_companies.get("all_related_ids", [])
+        if all_rel_ids:
+            with connection_lease(self._conn) as conn:
+                if conn:
+                    try:
+                        with conn.cursor() as cur:
+                            cur.execute(
+                                "SELECT DISTINCT main_okved_code, main_okved_name FROM companies WHERE synthetic_u = ANY(%s)",
+                                (all_rel_ids,)
+                            )
+                            rows = cur.fetchall()
+                            company["related_okveds"] = [r[0] for r in rows if r[0]]
+                            company["related_names"] = [r[1] for r in rows if r[1]]
+                    except Exception as e:
+                        logger.warning("Could not load related okveds for %s: %s", company_id, e)
+
         company_context_str = self.extractor.format_company_context(company)
 
         # Шаг 2: Гибридный поиск кандидатов (с учетом графа связей из бэкенда)
@@ -257,6 +380,15 @@ class PersonalizedInsightPipeline:
             doc_id = doc.get("document_id")
             if not isinstance(doc_id, str) or not doc_id.strip():
                 raise ValueError("document_id is required for insight identity")
+
+            # Шаг 4.1: Мгновенная проверка кэша в PostgreSQL перед вызовом LLM
+            cached = self._load_cached_insight_for_doc(company_id, doc_id)
+            if cached:
+                cached["relevance_score"] = doc.get("relevance_score")
+                cached["ranking_features"] = doc.get("ranking_features")
+                logger.info("Found cached insight %s for doc %s, skipping LLM call", cached.get("id"), doc_id)
+                return cached, cached.get("trace_id", "")
+
             step_start = time.time()
 
             bank_stance = self.bank_retriever.retrieve_relevant_bank_stance(
@@ -291,11 +423,16 @@ class PersonalizedInsightPipeline:
 
             insight_id = make_insight_id(company_id, doc_id)
             insight_data["id"] = insight_id
+            insight_data["company_id"] = company_id
             insight_data["document_id"] = doc_id
             insight_data["relevance_score"] = doc.get("relevance_score")
             insight_data["ranking_features"] = doc.get("ranking_features")
             insight_data["trace_id"] = trace_id
             insight_data["messages"] = []
+
+            # Шаг 4.2: Инкрементальное сохранение в PostgreSQL сразу же после генерации
+            self._save_single_insight(company_id, insight_data, trace_id, trace_meta.get("model_used", "alfa-agent"))
+
             return insight_data, trace_id
 
         def _safe_process_one_doc(item):
@@ -310,7 +447,8 @@ class PersonalizedInsightPipeline:
                 return None
 
         if ranked_docs:
-            workers = min(len(ranked_docs), 4)
+            max_workers_cfg = int(os.environ.get("FEED_GENERATION_WORKERS", "2"))
+            workers = max(1, min(len(ranked_docs), max_workers_cfg))
             budget = feed_budget_seconds()
             executor = ThreadPoolExecutor(max_workers=workers)
             futures = {

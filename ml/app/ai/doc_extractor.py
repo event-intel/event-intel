@@ -25,7 +25,7 @@ ALLOWED_MODELS = [
 ]
 
 DEFAULT_MODEL = os.environ.get("ETL_LLM_MODEL") or os.environ.get("LLM_MODEL") or "google/gemma-4-26b-a4b-it"
-EMBEDDING_MODEL = os.environ.get("EMBEDDING_MODEL", "text-embedding-3-small")
+EMBEDDING_MODEL = os.environ.get("EMBEDDING_MODEL", "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2")
 
 embedder = Embedder(model_name=EMBEDDING_MODEL)
 

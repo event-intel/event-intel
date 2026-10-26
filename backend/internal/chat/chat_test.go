@@ -39,7 +39,7 @@ type recordingConversation struct {
 
 type longConversation struct{}
 
-func (longConversation) Generate(context.Context, feed.Insight, uuid.UUID, string, []Message) (string, error) {
+func (longConversation) Generate(context.Context, feed.Insight, string, []Message) (string, error) {
 	return strings.Repeat("а", MaxMessageRunes+1), nil
 }
 
@@ -122,44 +122,6 @@ func (r *chatTestRepository) CountMessages(_ context.Context, threadID uuid.UUID
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return len(r.messages[threadID]), nil
-}
-
-func (r *chatTestRepository) LockThread(_ context.Context, threadID uuid.UUID) (ThreadMessageLease, bool, error) {
-	r.mu.Lock()
-	if r.locked[threadID] {
-		r.mu.Unlock()
-		return nil, false, nil
-	}
-	r.locked[threadID] = true
-	r.mu.Unlock()
-
-	return &chatTestMessageLease{repo: r, threadID: threadID}, true, nil
-}
-
-type chatTestMessageLease struct {
-	repo     *chatTestRepository
-	threadID uuid.UUID
-	once     sync.Once
-}
-
-func (l *chatTestMessageLease) CountMessages(ctx context.Context) (int, error) {
-	return l.repo.CountMessages(ctx, l.threadID)
-}
-
-func (l *chatTestMessageLease) ListMessages(ctx context.Context, offset, limit int) ([]Message, bool, error) {
-	return l.repo.ListMessages(ctx, l.threadID, offset, limit)
-}
-
-func (l *chatTestMessageLease) SaveExchange(ctx context.Context, userMsg, assistantMsg Message) error {
-	return l.repo.SaveExchange(ctx, userMsg, assistantMsg)
-}
-
-func (l *chatTestMessageLease) Release() {
-	l.once.Do(func() {
-		l.repo.mu.Lock()
-		delete(l.repo.locked, l.threadID)
-		l.repo.mu.Unlock()
-	})
 }
 
 func newChatTestService(repo *chatTestRepository, companyID string, insightID uuid.UUID, conversation Conversation) *Service {

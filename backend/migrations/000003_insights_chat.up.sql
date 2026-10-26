@@ -27,6 +27,9 @@ CREATE INDEX IF NOT EXISTS insights_company_published_id_idx
 CREATE INDEX IF NOT EXISTS idx_insights_score 
     ON insights (company_id, relevance_score DESC);
 
+CREATE UNIQUE INDEX IF NOT EXISTS idx_insights_company_doc
+    ON insights (company_id, document_id);
+
 CREATE TABLE IF NOT EXISTS chat_threads (
     id UUID PRIMARY KEY,
     user_id UUID NOT NULL REFERENCES users(id),
