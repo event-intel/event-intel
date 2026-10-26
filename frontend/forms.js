@@ -20,8 +20,9 @@
     document.querySelector('#password').value='';
     location.assign('index.html');
    }else{
-    await Backend.createCompany(Backend.session()?.accessToken,{type:values.get('type'),name:values.get('name'),industries:String(values.get('industries')).split(/[,;\n]/).map(v=>v.trim()).filter(Boolean),country:values.get('country'),city:values.get('city')});
-    location.assign('index.html?companyAdded=1');
+    const created=await Backend.createCompany(Backend.session()?.accessToken,{type:values.get('type'),name:values.get('name'),industries:String(values.get('industries')).split(/[,;\n]/).map(v=>v.trim()).filter(Boolean),country:values.get('country'),city:values.get('city')});
+    try{sessionStorage.setItem('alfa-selected-company',JSON.stringify({id:created.id,name:created.name}));}catch{}
+    location.assign('news.html?companyId='+encodeURIComponent(created.id)+'&companyAdded=1');
    }
   }catch(error){status.textContent=error.message||'Не удалось отправить форму. Попробуйте ещё раз.';busy=false;submit.disabled=false;submit.textContent=original;form.removeAttribute('aria-busy');}
  });

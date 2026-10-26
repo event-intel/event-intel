@@ -22,7 +22,29 @@ func NewHandler(service *Service) *Handler {
 
 func (h *Handler) RegisterRoutes(r chi.Router) {
 	r.Get("/api/v1/companies/{company_id}/insights", h.list)
+	r.Post("/api/v1/companies/{company_id}/insights/generate", h.generate)
 	r.Get("/api/v1/insights/{insight_id}", h.get)
+}
+
+func (h *Handler) generate(w http.ResponseWriter, r *http.Request) {
+	userID, ok := auth.UserIDFromContext(r.Context())
+	if !ok {
+		httpapi.WriteError(w, http.StatusUnauthorized, "unauthorized", "Bearer token required")
+		return
+	}
+	companyID := chi.URLParam(r, "company_id")
+	if companyID == "" {
+		httpapi.WriteError(w, http.StatusNotFound, "not_found", "Resource not found")
+		return
+	}
+	limit := DefaultLimit
+	if value := r.URL.Query().Get("limit"); value != "" {
+		if l, err := strconv.Atoi(value); err == nil && l > 0 {
+			limit = l
+		}
+	}
+	page, err := h.service.List(r.Context(), userID, companyID, r.URL.Query().Get("q"), "", limit)
+	handleResult(w, page, err)
 }
 
 func (h *Handler) list(w http.ResponseWriter, r *http.Request) {

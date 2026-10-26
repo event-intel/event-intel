@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/event-intel/event-intel/backend/internal/auth"
@@ -28,6 +29,14 @@ func (r *handlerTestRepository) GetRelatedCompanies(_ context.Context, id string
 
 func (r *handlerTestRepository) UpsertCompany(_ context.Context, _ *Company) error {
 	return nil
+}
+
+func (r *handlerTestRepository) CreateCompany(_ context.Context, _ uuid.UUID, _ *Company) error {
+	return nil
+}
+
+func (r *handlerTestRepository) ListUserCompanies(_ context.Context, _ uuid.UUID) ([]UserCompanyRecord, error) {
+	return []UserCompanyRecord{}, nil
 }
 
 type handlerTestAccess struct {
@@ -82,6 +91,29 @@ func TestCompanyRoutesAllowMembership(t *testing.T) {
 	}
 	if repo.profileCalls != 1 {
 		t.Fatalf("repository calls = %d, want 1", repo.profileCalls)
+	}
+}
+
+func TestCompanyCreateAndList(t *testing.T) {
+	repo := &handlerTestRepository{}
+	router := authenticatedCompanyRouter(t, NewHandler(NewService(repo), &handlerTestAccess{allowed: true}))
+
+	// Test create company
+	body := `{"type":"ООО","name":"Новая Компания","industries":["IT","софт"],"city":"Новосибирск"}`
+	createReq := httptest.NewRequest(http.MethodPost, "/api/v1/companies", strings.NewReader(body))
+	createReq.Header.Set("Content-Type", "application/json")
+	createResp := httptest.NewRecorder()
+	router.ServeHTTP(createResp, createReq)
+	if createResp.Code != http.StatusCreated {
+		t.Fatalf("create status = %d, want %d, body: %s", createResp.Code, http.StatusCreated, createResp.Body.String())
+	}
+
+	// Test list companies
+	listReq := httptest.NewRequest(http.MethodGet, "/api/v1/companies", nil)
+	listResp := httptest.NewRecorder()
+	router.ServeHTTP(listResp, listReq)
+	if listResp.Code != http.StatusOK {
+		t.Fatalf("list status = %d, want %d", listResp.Code, http.StatusOK)
 	}
 }
 
